@@ -9,6 +9,7 @@
     python qqmusic.py 晴天 -f                   直接下载第一个结果
     python qqmusic.py 晴天 -l -c                保存歌词，并把封面写进音频文件
     python qqmusic.py -a 叶惠美 -f              搜索专辑并直接下载整张专辑（同样可以加 -l -c）
+    python qqmusic.py 晴天 -f -s               无视 VIP 歌曲，下载第一首能下载的
     python qqmusic.py 晴天 -q 320 -o D:\\Music   指定音质与保存目录
 
 Cookie 说明（下载 VIP 歌曲需要 VIP 账号）:
@@ -755,7 +756,7 @@ def download_song(api, song, args, dest_dir=None, stem=None, track=None):
 
 
 def download_album(api, album, args):
-    """把整张专辑下载到「歌手 - 专辑名」子文件夹，曲目按序号命名；全部成功返回 True。"""
+    """把整张专辑下载到「歌手 - 专辑名」子文件夹，曲目按序号命名；没有失败的曲目返回 True。"""
     print(f"\n→ 专辑：{album.title}" + (f"（{album.date}）" if album.date else ""))
     try:
         tracks = api.album_tracks(album)
@@ -766,15 +767,27 @@ def download_album(api, album, args):
         print("  × 这张专辑没有曲目")
         return False
     print_table(tracks, args.quality)
+    # -s：VIP 曲目直接跳过，不去逐首请求。序号仍按专辑原顺序，所以文件名会留空号
+    skipped = [t for t in tracks if args.skip_vip and t.vip]
+    if skipped:
+        if len(skipped) == len(tracks):
+            print(f"  这张专辑的 {len(tracks)} 首曲目都是 VIP，按 -s 的要求全部跳过，没有下载任何文件")
+            return True
+        print(f"  按 -s 的要求跳过 {len(skipped)} 首 VIP 曲目："
+              + "、".join(t.name for t in skipped[:8]) + (f" 等 {len(skipped)} 首" if len(skipped) > 8 else ""))
     folder = os.path.join(args.output, safe_filename(album.title))
-    failed = []
+    failed, done = [], 0
     for i, song in enumerate(tracks, 1):
-        done = download_song(api, song, args, dest_dir=folder, stem=f"{i:02d}. {song.title}",
-                             track=(i, len(tracks)))
-        if not done:
+        if args.skip_vip and song.vip:
+            continue
+        ok = download_song(api, song, args, dest_dir=folder, stem=f"{i:02d}. {song.title}",
+                           track=(i, len(tracks)))
+        done += ok
+        if not ok:
             failed.append(song)
         time.sleep(0.3)
-    print(f"\n  专辑完成：成功 {len(tracks) - len(failed)} 首，失败 {len(failed)} 首 -> {folder}")
+    print(f"\n  专辑完成：成功 {done} 首，失败 {len(failed)} 首"
+          + (f"，跳过 {len(skipped)} 首 VIP" if skipped else "") + f" -> {folder}")
     if failed:
         print("  失败曲目：" + "、".join(t.title for t in failed))
         if not api.key and any(t.vip for t in failed):
@@ -789,13 +802,23 @@ def ask(prompt):
         return None
 
 
-def show_results(items, kind, text, page, quality):
+def do_search(api, args, kind, text, page):
+    """搜一页。开了 -s 时隐藏歌曲结果里的 VIP；专辑结果本身没有 VIP 标记，不筛。返回 (列表, 隐藏的数量)。"""
+    items = api.search_albums(text, page) if kind == "album" else api.search(text, page)
+    if kind == "song" and args.skip_vip:
+        return [s for s in items if not s.vip], sum(s.vip for s in items)
+    return items, 0
+
+
+def show_results(items, kind, text, page, quality, hidden=0):
     """打印「关键词 第 N 页」和对应的列表（歌曲或专辑）。"""
     print(f"\n「{text}」第 {page} 页：")
     if kind == "album":
         print_album_table(items)
     else:
         print_table(items, quality)
+    if hidden:
+        print(f"（开了 -s，本页隐藏了 {hidden} 首 VIP 歌曲）")
 
 
 def run_direct(api, args, keyword):
@@ -803,14 +826,14 @@ def run_direct(api, args, keyword):
     selection = "1" if args.first else args.numbers
     kind, text = parse_query(keyword, args.album)
     try:
-        items = api.search_albums(text, args.page) if kind == "album" else api.search(text, args.page)
+        items, hidden = do_search(api, args, kind, text, args.page)
     except ApiError as e:
         print(f"搜索失败: {e}")
         return 1
     if not items:
-        print(f"没有搜到「{text}」")
+        print(f"没有搜到「{text}」" + ("里非 VIP 的歌曲（本页都是 VIP，已按 -s 隐藏）" if hidden else ""))
         return 1
-    show_results(items, kind, text, args.page, args.quality)
+    show_results(items, kind, text, args.page, args.quality, hidden)
     nums = parse_selection(selection, len(items))
     if not nums:
         print(f"\n序号无效: {selection}（可写 1、1,3、3-6 或 all）")
@@ -843,7 +866,7 @@ def run_interactive(api, args, keyword=None):
         while True:
             if items is None:
                 try:
-                    found = api.search_albums(text, page) if kind == "album" else api.search(text, page)
+                    found, hidden = do_search(api, args, kind, text, page)
                 except ApiError as e:
                     print(f"搜索失败: {e}")
                     break
@@ -852,10 +875,10 @@ def run_interactive(api, args, keyword=None):
                         print("没有更多结果了")
                         page -= 1
                         continue
-                    print(f"没有搜到「{text}」")
+                    print(f"没有搜到「{text}」" + ("里非 VIP 的歌曲（已按 -s 隐藏）" if hidden else ""))
                     break
                 items = found
-                show_results(items, kind, text, page, args.quality)
+                show_results(items, kind, text, page, args.quality, hidden)
             sel = ask("输入序号下载（如 1 / 1,3-5 / all）  n=下一页  b=上一页  回车=新搜索  q=退出: ")
             if sel is None:
                 return 0
@@ -903,6 +926,8 @@ def build_parser():
     parser.add_argument("-c", "--cover", action="store_true", help="把封面写进音频文件（MP3 / FLAC）")
     parser.add_argument("-a", "--album", action="store_true",
                         help="搜索并下载整张专辑（也可以在关键词前加「专辑 」）")
+    parser.add_argument("-s", "--skip-vip", action="store_true",
+                        help="无视 VIP 歌曲：搜索结果里不显示，下载专辑时直接跳过")
     parser.add_argument("--cookie", help="登录 Cookie 字符串")
     parser.add_argument("--cookie-file", help="保存 Cookie 的文本文件，默认读取脚本目录下的 cookie.txt")
     return parser
@@ -920,6 +945,8 @@ def main(argv=None):
         return 2
     if api.key:
         print(f"已加载登录 Cookie（uin={api.uin}），可下载该账号有权限的歌曲")
+    if args.skip_vip:
+        print("已开启 -s：搜索结果不显示 VIP 歌曲，下载专辑时跳过 VIP 曲目")
     try:
         if args.keyword:
             keyword = " ".join(args.keyword)
