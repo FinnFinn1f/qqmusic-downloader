@@ -1,0 +1,30 @@
+# 下载下来的歌曲、歌词（默认输出目录 downloads/，以及指定其他目录时落在仓库里的媒体文件）
+downloads/
+*.mp3
+*.flac
+*.m4a
+*.ogg
+*.wav
+*.lrc
+
+# 登录 Cookie 和本地令牌：相当于账号凭证，绝不能提交
+cookie.txt
+cookie_*.txt
+_token.txt
+
+# 下载、写入标签过程中产生的临时文件
+*.part
+*.tmp
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# 编辑器与系统文件
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini

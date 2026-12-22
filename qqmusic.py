@@ -1,0 +1,944 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""QQ音乐搜索下载小工具（只用 Python 标准库，无需安装任何依赖，需要 Python 3.8+）
+
+用法示例:
+    python qqmusic.py                          交互模式：输入关键词 -> 选序号 -> 下载
+    python qqmusic.py 晴天 周杰伦               搜索后手动选择序号下载
+    python qqmusic.py 晴天 -n 1,3-5             直接下载第 1、3、4、5 首
+    python qqmusic.py 晴天 -f                   直接下载第一个结果
+    python qqmusic.py 晴天 -l -c                保存歌词，并把封面写进音频文件
+    python qqmusic.py -a 叶惠美 -f              搜索专辑并直接下载整张专辑（同样可以加 -l -c）
+    python qqmusic.py 晴天 -q 320 -o D:\\Music   指定音质与保存目录
+
+Cookie 说明（下载 VIP 歌曲需要 VIP 账号）:
+    1. 浏览器登录 y.qq.com
+    2. F12 -> Network -> 随便点开一个请求 -> 复制 Request Headers 里整行 Cookie
+    3. 存成脚本同目录下的 cookie.txt（会自动读取），或用 --cookie-file 指定路径
+
+仅供个人学习试听使用，请支持正版。
+"""
+
+import argparse
+import base64
+import json
+import os
+import random
+import re
+import shutil
+import sys
+import time
+import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass, field
+
+UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+      "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")
+REFERER = "https://y.qq.com/"
+SEARCH_URL = "https://c.y.qq.com/soso/fcgi-bin/search_for_qq_cp"
+SUGGEST_URL = "https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg"
+API_URL = "https://u.y.qq.com/cgi-bin/musicu.fcg"
+ALBUM_INFO_URL = "https://c.y.qq.com/v8/fcg-bin/fcg_v8_album_info_cp.fcg"
+CDN_FALLBACK = "https://dl.stream.qqmusic.qq.com/"
+COVER_URL = "https://y.gtimg.cn/music/photo_new/T002R800x800M000{mid}.jpg?max_age=2592000"
+COVER_URL_SMALL = "https://y.gtimg.cn/music/photo_new/T002R300x300M000{mid}.jpg?max_age=2592000"
+PAGE_SIZE = 20
+
+# 音质名 -> (资源文件名前缀, 扩展名, 展示名)。字典顺序即降级顺序（高 -> 低）
+QUALITIES = {
+    "flac": ("F000", ".flac", "FLAC"),
+    "320": ("M800", ".mp3", "320k"),
+    "128": ("M500", ".mp3", "128k"),
+}
+LRC_TIMESTAMP = re.compile(r"\[\d{1,2}:\d{2}(?:[.:]\d{1,3})?\]")
+
+
+class ApiError(Exception):
+    """接口返回业务错误，或网络层出错。"""
+
+
+# ---------------------------------------------------------------- 数据结构
+
+@dataclass
+class Song:
+    mid: str
+    name: str
+    singers: list
+    album: str = ""
+    interval: int = 0
+    sizes: dict = field(default_factory=dict)   # {"128": 字节数, "320": ..., "flac": ...}
+    vip: bool = False
+    album_mid: str = ""                         # 用来取封面
+    media_mid: str = ""                         # 拼资源文件名用；接口没带时再查详情
+
+    @property
+    def title(self):
+        return " - ".join(filter(None, ["、".join(self.singers), self.name]))
+
+
+@dataclass
+class Album:
+    mid: str
+    name: str
+    singer: str
+    date: str = ""
+    pic: str = ""
+
+    @property
+    def title(self):
+        return " - ".join(filter(None, [self.singer, self.name]))
+
+
+def plain(text):
+    """去掉搜索结果里的 <em> 高亮标签，并把空白（含不断行空格 U+00A0）压成单个普通空格。"""
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", text or "")).strip()
+
+
+def parse_song(item):
+    """把搜索 / 联想 / 专辑曲目接口的一首歌解析成 Song。"""
+    singers = item.get("singer") or []
+    if isinstance(singers, str):
+        names = [plain(singers)]
+    else:
+        names = [plain(s.get("name", "")) for s in singers if isinstance(s, dict)]
+    album = item.get("album") if isinstance(item.get("album"), dict) else {}
+    info = item.get("file") if isinstance(item.get("file"), dict) else {}
+    return Song(
+        mid=item.get("songmid") or item.get("mid") or "",
+        name=plain(item.get("songname") or item.get("name") or item.get("title")),
+        singers=[n for n in names if n],
+        album=plain(album.get("name") or album.get("title") or item.get("albumname")),
+        interval=int(item.get("interval") or 0),
+        sizes={"128": item.get("size128") or info.get("size_128mp3") or 0,
+               "320": item.get("size320") or info.get("size_320mp3") or 0,
+               "flac": item.get("sizeflac") or info.get("size_flac") or 0},
+        vip=bool((item.get("pay") or {}).get("payplay")),
+        album_mid=item.get("albummid") or album.get("mid") or "",
+        media_mid=item.get("strMediaMid") or info.get("media_mid") or "",
+    )
+
+
+def parse_album(item):
+    return Album(
+        mid=item.get("albummid") or "",
+        name=plain(item.get("name")),
+        singer=plain(item.get("singer")),
+        date=(item.get("publish_date") or "").strip(),
+        pic=item.get("pic") or "",
+    )
+
+
+def quality_candidates(quality):
+    """按优先级列出要尝试的音质名；auto 优先 320k，拿不到再降到 128k。"""
+    chain = list(QUALITIES)
+    if quality == "auto":
+        return ["320", "128"]
+    return chain[chain.index(quality):]
+
+
+def cover_urls(album_mid, pic=""):
+    """封面地址候选：800x800 -> 300x300 -> 搜索结果里带的原图。"""
+    urls = []
+    if album_mid:
+        urls += [COVER_URL.format(mid=album_mid), COVER_URL_SMALL.format(mid=album_mid)]
+    if pic:
+        urls.append(pic.replace("http://", "https://", 1))
+    return urls
+
+
+# ---------------------------------------------------------------- HTTP
+
+def _request(url, data=None, headers=None, timeout=15):
+    """GET / POST 并返回响应体字节；超时或连接失败时重试一次。"""
+    req = urllib.request.Request(url, data=data, headers=headers or {},
+                                 method="POST" if data else "GET")
+    for attempt in (1, 2):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.read()
+        except urllib.error.HTTPError as e:
+            raise ApiError(f"HTTP {e.code} {e.reason}") from None
+        except OSError as e:    # URLError / 超时 / 连接失败都属于 OSError
+            if attempt == 2:
+                raise ApiError(f"网络错误: {e}") from None
+            time.sleep(1)
+
+
+def _json(url, data=None, headers=None):
+    raw = _request(url, data, headers)
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise ApiError("接口返回了无法解析的内容（可能触发了风控）") from None
+
+
+class QQMusic:
+    def __init__(self, cookie=""):
+        self.cookie = " ".join(cookie.split())        # 压成一行
+        self.uin, self.key = parse_cookie(self.cookie)
+
+    def _headers(self, as_json=False):
+        headers = {"User-Agent": UA, "Referer": REFERER}
+        if as_json:
+            headers["Content-Type"] = "application/json"
+        if self.cookie:
+            headers["Cookie"] = self.cookie
+        return headers
+
+    def _api(self, module, method, param):
+        """调 musicu.fcg，返回 req_0.data。"""
+        body = {
+            "comm": {"uin": self.uin, "format": "json", "ct": 19, "cv": 0, "authst": self.key},
+            "loginUin": self.uin,
+            "req_0": {"module": module, "method": method, "param": param},
+        }
+        resp = _json(API_URL, json.dumps(body).encode("utf-8"), self._headers(as_json=True))
+        result = resp.get("req_0") or {}
+        code = result.get("code", resp.get("code"))
+        if code not in (0, None):
+            raise ApiError(f"接口返回错误 (code={code})")
+        return result.get("data") or {}
+
+    # ---- 搜索 ----
+
+    def search(self, keyword, page=1):
+        query = {
+            "g_tk": 5381, "uin": self.uin, "format": "json", "inCharset": "utf-8", "outCharset": "utf-8",
+            "notice": 0, "platform": "h5", "needNewCode": 1, "w": keyword, "zhidaqu": 1, "catZhida": 1,
+            "t": 0, "flag": 1, "ie": "utf-8", "sem": 1, "aggr": 0, "perpage": PAGE_SIZE, "n": PAGE_SIZE,
+            "p": page, "remoteplace": "txt.mqq.all",
+        }
+        url = SEARCH_URL + "?" + urllib.parse.urlencode(query, quote_via=urllib.parse.quote)
+        resp = _json(url, headers=self._headers())
+        if resp.get("code") not in (0, None):
+            raise ApiError(f"搜索接口返回错误 (code={resp.get('code')})")
+        items = ((resp.get("data") or {}).get("song") or {}).get("list") or []
+        if not items and page == 1:       # 主接口没结果时退回到联想接口
+            items = self._suggest(keyword)
+        return [parse_song(it) for it in items if isinstance(it, dict)]
+
+    def _suggest(self, keyword):
+        query = urllib.parse.urlencode({"key": keyword, "format": "json", "inCharset": "utf-8",
+                                        "outCharset": "utf-8"}, quote_via=urllib.parse.quote)
+        resp = _json(SUGGEST_URL + "?" + query, headers=self._headers())
+        return ((resp.get("data") or {}).get("song") or {}).get("itemlist") or []
+
+    def search_albums(self, keyword, page=1):
+        """搜专辑。同一个搜索服务里只有 Lite 这个方法名还能返回结果。"""
+        data = self._api("music.search.SearchCgiService", "DoSearchForQQMusicLite",
+                         {"query": keyword, "search_type": 2, "num_per_page": PAGE_SIZE, "page_num": page})
+        items = (data.get("body") or {}).get("item_album") or []
+        albums, seen = [], set()
+        for it in items:
+            album = parse_album(it)
+            if album.mid and album.mid not in seen:
+                seen.add(album.mid)
+                albums.append(album)
+        return albums
+
+    def album_tracks(self, album):
+        """返回专辑的全部曲目（曲目自带 media_mid，下载时不用再逐首查详情）。"""
+        tracks = []
+        while True:
+            offset = len(tracks)
+            query = urllib.parse.urlencode({
+                "albummid": album.mid, "song_begin": offset, "g_tk": 5381, "format": "json",
+                "inCharset": "utf8", "outCharset": "utf-8", "notice": 0, "platform": "yqq", "needNewCode": 0,
+            })
+            resp = _json(ALBUM_INFO_URL + "?" + query, headers=self._headers())
+            if resp.get("code") not in (0, None):
+                raise ApiError(f"专辑接口返回错误 (code={resp.get('code')})")
+            data = resp.get("data") or {}
+            # 翻页时如果服务端没理会 song_begin（回显的偏移和请求的不一致），宁缺毋滥也不要重复曲目
+            if offset and data.get("song_begin", offset) != offset:
+                return tracks
+            batch = [parse_song(it) for it in data.get("list") or [] if isinstance(it, dict)]
+            tracks.extend(batch)
+            # 曲目多于接口单页上限时继续翻
+            if not batch or len(tracks) >= int(data.get("total_song_num") or 0):
+                return tracks
+
+    # ---- 资源 ----
+
+    def media_mid(self, song):
+        """拼资源文件名要用的 media_mid；查不到时退化用 song.mid。"""
+        if song.media_mid:
+            return song.media_mid
+        try:
+            data = self._api("music.pf_song_detail_svr", "get_song_detail_yqq", {"song_mid": song.mid})
+        except ApiError:
+            return song.mid
+        return ((data.get("track_info") or {}).get("file") or {}).get("media_mid") or song.mid
+
+    def play_urls(self, song, quality="auto"):
+        """返回 ([(音质名, purl), ...] 按优先级排序, [CDN 前缀...])；拿不到时返回 ([], [])。"""
+        wanted = quality_candidates(quality)
+        names = [QUALITIES[q][0] + self.media_mid(song) + QUALITIES[q][1] for q in wanted]
+        data = self._api("vkey.GetVkeyServer", "CgiGetVkey", {
+            "filename": names, "guid": str(random.randint(1000000000, 9999999999)),
+            "songmid": [song.mid] * len(names), "songtype": [0] * len(names),
+            "uin": self.uin, "loginflag": 1, "platform": "20",
+        })
+        purls = {it.get("filename"): (it.get("purl") or "").strip()
+                 for it in data.get("midurlinfo") or [] if isinstance(it, dict)}
+        sips = [s.replace("http://", "https://", 1) for s in data.get("sip") or [] if s]
+        sips.append(CDN_FALLBACK)
+        return [(q, purls[name]) for q, name in zip(wanted, names) if purls.get(name)], sips
+
+    def lyrics(self, song):
+        """返回歌词文本（通常是带时间轴的 LRC）；没有歌词时返回空串。"""
+        data = self._api("music.musichallSong.PlayLyricInfo", "GetPlayLyricInfo",
+                         {"songMID": song.mid, "crypt": 0, "lrc_t": 0, "qrc_t": 0, "roman_t": 0, "trans_t": 0})
+        raw = data.get("lyric") or ""
+        try:
+            raw = base64.b64decode(raw).decode("utf-8-sig", "replace")
+        except ValueError:
+            pass    # 个别情况下直接就是明文
+        return raw.strip()
+
+
+def parse_cookie(cookie):
+    """从 Cookie 串里取出 (uin, 鉴权 key)。"""
+    jar = {}
+    for part in re.split(r"[;\s]+", cookie):
+        k, sep, v = part.partition("=")
+        if sep:
+            jar[k] = v
+    # uin 形如 o0123456789：o + 补零到 10 位的 QQ 号，要去掉前缀和前导零
+    uin = re.sub(r"\D", "", jar.get("wxuin") or jar.get("uin") or "").lstrip("0")
+    key = jar.get("qqmusic_key") or jar.get("wxrefresh_token") or ""
+    return uin or "0", key
+
+
+def load_cookie(args):
+    if args.cookie:
+        return args.cookie
+    path = args.cookie_file
+    if not path:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cookie.txt")
+        if not os.path.isfile(path):
+            return ""
+    with open(path, encoding="utf-8-sig") as fh:
+        return fh.read().strip()
+
+
+def fetch(url, dest, progress=True):
+    """流式下载到 dest（先写 .part，成功后改名），返回字节数。"""
+    part = dest + ".part"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": UA, "Referer": REFERER})
+        try:
+            resp = urllib.request.urlopen(req, timeout=30)
+        except urllib.error.HTTPError as e:
+            raise ApiError(f"HTTP {e.code} {e.reason}") from None
+        except OSError as e:
+            raise ApiError(f"网络错误: {e}") from None
+        try:
+            with resp, open(part, "wb") as fh:
+                ctype = resp.headers.get("Content-Type", "").lower()
+                if "html" in ctype or "json" in ctype:
+                    raise ApiError("CDN 返回了错误页面（链接可能已失效）")
+                total = int(resp.headers.get("Content-Length") or 0)
+                done, start = 0, time.time()
+                while chunk := resp.read(64 * 1024):
+                    fh.write(chunk)
+                    done += len(chunk)
+                    if progress:
+                        show_progress(done, total, start)
+        except OSError as e:
+            raise ApiError(f"下载中断: {e}") from None
+        if not done:
+            raise ApiError("下载内容为空")
+        if total and done != total:
+            raise ApiError(f"下载不完整 ({done}/{total} 字节)")
+        os.replace(part, dest)
+        return done
+    finally:
+        if os.path.exists(part):
+            try:
+                os.remove(part)
+            except OSError:
+                pass
+
+
+# ---------------------------------------------------------------- 音频标签
+
+def _syncsafe(raw):
+    return (raw[0] << 21) | (raw[1] << 14) | (raw[2] << 7) | raw[3]
+
+
+def _utf16(text):
+    """ID3v2.3 文本编码 1：带 BOM 的 UTF-16LE，中文在各家播放器里都不会乱码。"""
+    return ("\ufeff" + text).encode("utf-16-le")
+
+
+def _id3_frame(frame_id, payload):
+    return frame_id.encode("ascii") + len(payload).to_bytes(4, "big") + b"\x00\x00" + payload
+
+
+def _id3_text(frame_id, text):
+    return _id3_frame(frame_id, b"\x01" + _utf16(text))
+
+
+def _read_id3(path):
+    """读取文件开头的 ID3v2 标签，返回 (标签总长度, 主版本号, {帧ID: 原始帧字节})。
+
+    没有标签，或标签带了扩展头 / 反同步时返回 (0, 0, {})；帧只认 flags 为 0 的，其余丢弃。
+    """
+    with open(path, "rb") as fh:
+        head = fh.read(10)
+    if head[:3] != b"ID3" or head[3] not in (3, 4) or head[5] & 0xC0 or any(c & 0x80 for c in head[6:10]):
+        return 0, 0, {}
+    total = 10 + _syncsafe(head[6:10])
+    with open(path, "rb") as fh:
+        raw = fh.read(total)
+    if len(raw) < total:
+        return 0, 0, {}
+    frames, pos = {}, 10
+    while pos + 10 <= total:
+        frame_id, size = raw[pos:pos + 4], raw[pos + 4:pos + 8]
+        size = _syncsafe(size) if head[3] == 4 else int.from_bytes(size, "big")
+        if (not re.fullmatch(rb"[A-Z0-9]{4}", frame_id) or not 0 < size <= total - pos - 10
+                or raw[pos + 8:pos + 10] != b"\x00\x00"):
+            break
+        frames[frame_id.decode("ascii")] = raw[pos:pos + 10 + size]
+        pos += 10 + size
+    return total, head[3], frames
+
+
+def _rewrite(path, head, skip):
+    """把文件改写成 head + 原文件从第 skip 字节起的内容。先写临时文件，成功后才替换，失败不影响原文件。"""
+    tmp = path + ".tmp"
+    try:
+        with open(path, "rb") as src, open(tmp, "wb") as dst:
+            src.seek(skip)
+            dst.write(head)
+            shutil.copyfileobj(src, dst, 1 << 20)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+
+
+def _tag_mp3(path, image, mime, title, artist, album, track):
+    """MP3：重建 ID3v2.3 标签。QQ 的文件本来就带歌名 / 歌手 / 专辑，原样保留，缺的才补；封面写进 APIC 帧。"""
+    total, version, old = _read_id3(path)
+    keep = old if version == 3 else {}    # v2.4 的帧可能用 UTF-8 编码，不能原样搬进 v2.3
+    frames = []
+    for frame_id, text in (("TIT2", title), ("TPE1", artist), ("TALB", album)):
+        if frame_id in keep:
+            frames.append(keep[frame_id])
+        elif text:
+            frames.append(_id3_text(frame_id, text))
+    frames += [raw for frame_id, raw in keep.items() if frame_id not in ("TIT2", "TPE1", "TALB", "TRCK", "APIC")]
+    frames.append(_id3_text("TRCK", f"{track[0]}/{track[1]}") if track else keep.get("TRCK"))
+    frames.append(_id3_frame("APIC", b"\x01" + mime.encode("ascii") + b"\x00\x03" + b"\xff\xfe\x00\x00" + image))
+    body = b"".join(frame for frame in frames if frame)
+    if len(body) >= 1 << 28:
+        raise ApiError("封面太大，写不进标签")
+    _rewrite(path, b"ID3\x03\x00\x00" + bytes((len(body) >> s) & 0x7F for s in (21, 14, 7, 0)) + body, total)
+
+
+def _read_flac_blocks(path):
+    """读取 FLAC 的元数据块，返回 (音频起始偏移, [(类型, 数据), ...])；结构不对时返回 (0, [])。"""
+    with open(path, "rb") as fh:
+        if fh.read(4) != b"fLaC":
+            return 0, []
+        blocks, offset = [], 4
+        while True:
+            header = fh.read(4)
+            size = int.from_bytes(header[1:], "big") if len(header) == 4 else -1
+            data = fh.read(size) if size >= 0 else b""
+            if size < 0 or len(data) < size:
+                return 0, []
+            blocks.append((header[0] & 0x7F, data))
+            offset += 4 + size
+            if header[0] & 0x80:
+                return offset, blocks
+
+
+def _tag_flac(path, image, mime, title, artist, album, track):
+    """FLAC：重写 VORBIS_COMMENT（歌曲信息）和 PICTURE（封面）两个块，其余块原样保留。"""
+    offset, blocks = _read_flac_blocks(path)
+    if not blocks or blocks[0][0] != 0:
+        raise ApiError("FLAC 文件结构异常")
+    comments = {"TITLE": title, "ARTIST": artist, "ALBUM": album}
+    if track:
+        comments["TRACKNUMBER"], comments["TOTALTRACKS"] = str(track[0]), str(track[1])
+    vendor = b"qqmusic.py"
+    lines = [f"{k}={v}".encode("utf-8") for k, v in comments.items() if v]
+    vorbis = (len(vendor).to_bytes(4, "little") + vendor + len(lines).to_bytes(4, "little")
+              + b"".join(len(line).to_bytes(4, "little") + line for line in lines))
+    picture = (b"\x00\x00\x00\x03" + len(mime).to_bytes(4, "big") + mime.encode("ascii")
+               + bytes(20) + len(image).to_bytes(4, "big") + image)
+    blocks = [(kind, data) for kind, data in blocks if kind not in (4, 6)] + [(4, vorbis), (6, picture)]
+    head = b"fLaC" + b"".join(bytes([(0x80 if i == len(blocks) - 1 else 0) | kind])
+                              + len(data).to_bytes(3, "big") + data for i, (kind, data) in enumerate(blocks))
+    _rewrite(path, head, offset)
+
+
+def tag_audio(path, image, mime, title, artist, album, track=None):
+    """把封面写进音频文件，顺带补齐歌曲信息：MP3 写 ID3v2.3，FLAC 写元数据块。track 为 (序号, 总数)。"""
+    with open(path, "rb") as fh:
+        magic = fh.read(4)
+    info = (title, artist, album, track)
+    if magic == b"fLaC":
+        _tag_flac(path, image, mime, *info)
+    elif magic[:3] == b"ID3" or (magic[0] == 0xFF and magic[1] & 0xE0 == 0xE0):
+        _tag_mp3(path, image, mime, *info)
+    else:
+        raise ApiError("不是 MP3 / FLAC，无法写入封面")
+
+
+def has_embedded_cover(path):
+    """音频文件里是否已经有封面。"""
+    with open(path, "rb") as fh:
+        if fh.read(4) == b"fLaC":
+            return any(kind == 6 for kind, _ in _read_flac_blocks(path)[1])
+    return "APIC" in _read_id3(path)[2]
+
+
+def image_mime(data):
+    for magic, mime in ((b"\x89PNG\r\n\x1a\n", "image/png"), (b"\xff\xd8\xff", "image/jpeg"), (b"GIF8", "image/gif")):
+        if data.startswith(magic):
+            return mime
+    return "image/jpeg"
+
+
+_cover_cache = {}
+
+
+def load_cover(song):
+    """取封面图片的字节；同一张专辑只下载一次。拿不到返回 None。"""
+    if song.album_mid not in _cover_cache:
+        data = None
+        for url in cover_urls(song.album_mid):
+            try:
+                data = _request(url, headers={"User-Agent": UA, "Referer": REFERER})
+            except ApiError:
+                continue
+            break
+        _cover_cache[song.album_mid] = data
+    return _cover_cache[song.album_mid]
+
+
+def embed_cover(song, path, track=None):
+    """把封面写进已下载的音频文件（-c 选项）。"""
+    image = load_cover(song)
+    if not image:
+        print("  - 没有封面信息" if not song.album_mid else "  × 封面下载失败，未写入文件")
+        return
+    try:
+        if has_embedded_cover(path):
+            print("  - 文件里已有封面，跳过")
+            return
+        tag_audio(path, image, image_mime(image), song.name, "、".join(song.singers), song.album, track)
+    except (ApiError, OSError) as e:
+        print(f"  × 写入封面失败: {e}")
+    else:
+        print(f"  √ 封面已写入文件（{human_size(len(image))}）")
+
+
+# ---------------------------------------------------------------- 显示
+
+def disp_width(text):
+    return sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in text)
+
+
+def pad(text, width):
+    return text + " " * max(0, width - disp_width(text))
+
+
+def truncate(text, width):
+    if disp_width(text) <= width:
+        return text
+    out = ""
+    for c in text:
+        if disp_width(out + c) > width - 1:
+            break
+        out += c
+    return out + "…"
+
+
+def human_size(num):
+    num = float(num)
+    for unit in ("B", "KB", "MB", "GB"):
+        if num < 1024 or unit == "GB":
+            return f"{num:.0f}{unit}" if unit in ("B", "KB") else f"{num:.1f}{unit}"
+        num /= 1024
+
+
+def fmt_time(sec):
+    sec = int(sec or 0)
+    return f"{sec // 60:02d}:{sec % 60:02d}"
+
+
+def show_progress(done, total, start):
+    if not sys.stdout.isatty():
+        return
+    elapsed = max(time.time() - start, 0.001)
+    speed = f"{human_size(done / elapsed)}/s"
+    if total:
+        pct = min(done * 100 // total, 100)
+        bar = "█" * (pct * 20 // 100) + "░" * (20 - pct * 20 // 100)
+        text = f"    {bar} {pct:3d}%  {human_size(done)}/{human_size(total)}  {speed}"
+    else:
+        text = f"    已下载 {human_size(done)}  {speed}"
+    sys.stdout.write("\r" + pad(text, 72))
+    sys.stdout.flush()
+
+
+def table_width(fixed, min_flex, max_flex):
+    """按终端宽度算出弹性列的总宽度。"""
+    width = shutil.get_terminal_size().columns or 100
+    return min(max(width - fixed, min_flex), max_flex)
+
+
+def print_table(songs, quality):
+    flex = table_width(fixed=25, min_flex=54, max_flex=86)
+    w_name, w_singer, w_album = flex * 40 // 100, flex * 24 // 100, flex * 36 // 100
+    print()
+    print(pad("#", 4) + "  " + pad("歌名", w_name) + pad("歌手", w_singer)
+          + pad("专辑", w_album) + pad("时长", 6) + pad("大小", 8) + "备注")
+    print("-" * (flex + 26))
+    size_key = quality if quality in QUALITIES else "128"
+    for i, s in enumerate(songs, 1):
+        size = human_size(s.sizes.get(size_key)) if s.sizes.get(size_key) else "-"
+        print(pad(str(i), 4) + "  " + pad(truncate(s.name, w_name - 1), w_name)
+              + pad(truncate("、".join(s.singers), w_singer - 1), w_singer)
+              + pad(truncate(s.album, w_album - 1), w_album)
+              + pad(fmt_time(s.interval), 6) + pad(size, 8) + ("VIP" if s.vip else ""))
+
+
+def print_album_table(albums):
+    flex = table_width(fixed=18, min_flex=40, max_flex=100)
+    w_name, w_singer = flex * 55 // 100, flex * 45 // 100
+    print()
+    print(pad("#", 4) + "  " + pad("专辑", w_name) + pad("歌手", w_singer) + "发行")
+    print("-" * (flex + 18))
+    for i, a in enumerate(albums, 1):
+        print(pad(str(i), 4) + "  " + pad(truncate(a.name, w_name - 1), w_name)
+              + pad(truncate(a.singer, w_singer - 1), w_singer) + a.date)
+
+
+BANNER = """
+=====================================================
+   QQ音乐 搜索下载小工具
+   输入关键词 -> 选序号 -> 下载到 {output}
+   搜整张专辑：关键词前加「专辑 」，如：专辑 叶惠美
+   仅供个人学习试听使用，请支持正版
+====================================================="""
+
+
+# ---------------------------------------------------------------- 流程
+
+def parse_query(text, album=False):
+    """解析关键词前缀：「专辑 xxx」/「album xxx」搜专辑，「歌曲 xxx」/「song xxx」搜单曲。返回 (类型, 关键词)。"""
+    m = re.match(r"(?:(专辑|album)\s+(.+)|(歌曲|song)\s+(.+))", text.strip(), re.I)
+    if m:
+        return ("album", m.group(2).strip()) if m.group(1) else ("song", m.group(4).strip())
+    return ("album" if album else "song"), text.strip()
+
+
+def parse_selection(text, count):
+    """把 "1,3-5 7" 解析成序号列表（去重、限定在 1..count 内）；看不懂时返回 []。"""
+    text = text.strip().lower()
+    if text in ("all", "a"):
+        return list(range(1, count + 1))
+    nums = []
+    for tok in re.split(r"[\s,，、]+", text):
+        m = re.fullmatch(r"(\d+)(?:\s*-\s*(\d+))?", tok)
+        if not m:
+            return []
+        a = int(m.group(1))
+        b = int(m.group(2)) if m.group(2) else a
+        nums.extend(range(min(a, b), max(a, b) + 1))
+    return sorted({n for n in nums if 1 <= n <= count})
+
+
+def safe_filename(name, maxlen=120):
+    """去掉 Windows 文件名里的非法字符（替换成全角，保持可读）。"""
+    bad = {"<": "＜", ">": "＞", ":": "：", '"': "＂", "/": "／", "\\": "＼", "|": "｜", "?": "？", "*": "＊"}
+    # 先压空白再过滤不可见字符：U+00A0 之类也算空白，但 isprintable() 对它们返回 False
+    name = re.sub(r"\s+", " ", name)
+    name = "".join(bad.get(c, c) for c in name if c.isprintable())
+    name = name.strip().rstrip(". ")
+    reserved = {"CON", "PRN", "AUX", "NUL"} | {f"{p}{i}" for p in ("COM", "LPT") for i in range(1, 10)}
+    if name.split(".")[0].upper() in reserved:
+        name = "_" + name
+    while name and disp_width(name) > maxlen:
+        name = name[:-1]
+    return name.rstrip(". ") or "未命名"
+
+
+def save_lyrics(api, song, dest_dir, stem):
+    """按 -l 选项保存歌词。"""
+    try:
+        text = api.lyrics(song)
+    except ApiError as e:
+        print(f"  × 歌词获取失败: {e}")
+        return
+    if not text.strip():
+        print("  - 这首歌没有歌词")
+        return
+    timed = bool(LRC_TIMESTAMP.search(text))
+    path = os.path.join(dest_dir, stem + (".lrc" if timed else ".txt"))
+    if os.path.exists(path):
+        print(f"  - 歌词已存在: {path}")
+        return
+    try:
+        with open(path, "w", encoding="utf-8-sig", newline="\n") as fh:
+            fh.write(text.replace("\r\n", "\n"))
+    except OSError as e:
+        print(f"  × 歌词保存失败: {e}")
+    else:
+        print(f"  √ 歌词 -> {path}" + ("" if timed else "（没有时间轴，存为纯文本）"))
+
+
+def download_song(api, song, args, dest_dir=None, stem=None, track=None):
+    """下载一首歌（以及 -l / -c 要的歌词、封面），成功返回 True。
+
+    dest_dir / stem 可指定保存位置和文件名主干，track 为 (序号, 总数)；这三个在下载专辑时用。
+    """
+    print(f"\n→ {'[%d/%d] ' % track if track else ''}{song.title}" + ("  [VIP]" if song.vip else ""))
+    try:
+        candidates, sips = api.play_urls(song, args.quality)
+    except ApiError as e:
+        print(f"  × 获取下载地址失败: {e}")
+        return False
+    if not candidates:
+        reason = ("VIP 歌曲需要登录 VIP 账号的 Cookie（见 --help）" if song.vip else "可能无版权或已下架")
+        print(f"  × 拿不到下载地址：{reason}")
+        return False
+    # auto 模式本来就允许降级，只在用户明确指定了音质时才提示
+    if args.quality != "auto" and candidates[0][0] != args.quality:
+        print(f"  ! {QUALITIES[args.quality][2]} 音质不可用，已降级为 {QUALITIES[candidates[0][0]][2]}")
+    try:
+        os.makedirs(dest_dir or args.output, exist_ok=True)
+    except OSError as e:
+        print(f"  × 无法创建保存目录 {dest_dir or args.output}: {e}")
+        return False
+    dest_dir = dest_dir or args.output
+    stem = safe_filename(stem or song.title)
+    # 接口偶尔会给出 CDN 上并不存在的文件，所以某一档下载失败时继续试下一档
+    last = None
+    for quality, purl in candidates:
+        dest = os.path.join(dest_dir, stem + QUALITIES[quality][1])
+        if os.path.exists(dest):
+            print(f"  - 文件已存在，跳过: {dest}")
+            break
+        urls = [purl] if purl.startswith("http") else [urllib.parse.urljoin(sip, purl) for sip in sips]
+        for url in urls:
+            try:
+                size = fetch(url, dest)
+            except ApiError as e:
+                last = e
+                continue
+            if sys.stdout.isatty():
+                print()
+            print(f"  √ 已保存 {human_size(size)} {QUALITIES[quality][2]} -> {dest}")
+            break
+        else:
+            continue
+        break
+    else:
+        print(f"  × 下载失败: {last}")
+        return False
+    if args.cover:
+        embed_cover(song, dest, track)
+    if args.lyrics:
+        save_lyrics(api, song, dest_dir, stem)
+    return True
+
+
+def download_album(api, album, args):
+    """把整张专辑下载到「歌手 - 专辑名」子文件夹，曲目按序号命名；全部成功返回 True。"""
+    print(f"\n→ 专辑：{album.title}" + (f"（{album.date}）" if album.date else ""))
+    try:
+        tracks = api.album_tracks(album)
+    except ApiError as e:
+        print(f"  × 获取专辑曲目失败: {e}")
+        return False
+    if not tracks:
+        print("  × 这张专辑没有曲目")
+        return False
+    print_table(tracks, args.quality)
+    folder = os.path.join(args.output, safe_filename(album.title))
+    failed = []
+    for i, song in enumerate(tracks, 1):
+        done = download_song(api, song, args, dest_dir=folder, stem=f"{i:02d}. {song.title}",
+                             track=(i, len(tracks)))
+        if not done:
+            failed.append(song)
+        time.sleep(0.3)
+    print(f"\n  专辑完成：成功 {len(tracks) - len(failed)} 首，失败 {len(failed)} 首 -> {folder}")
+    if failed:
+        print("  失败曲目：" + "、".join(t.title for t in failed))
+        if not api.key and any(t.vip for t in failed):
+            print("  提示：VIP 歌曲需要登录 VIP 账号的 Cookie（见 --help）")
+    return not failed
+
+
+def ask(prompt):
+    try:
+        return input(prompt).strip()
+    except (EOFError, KeyboardInterrupt):
+        return None
+
+
+def show_results(items, kind, text, page, quality):
+    """打印「关键词 第 N 页」和对应的列表（歌曲或专辑）。"""
+    print(f"\n「{text}」第 {page} 页：")
+    if kind == "album":
+        print_album_table(items)
+    else:
+        print_table(items, quality)
+
+
+def run_direct(api, args, keyword):
+    """命令行给了 -n / -f：搜一页，直接下载指定序号。"""
+    selection = "1" if args.first else args.numbers
+    kind, text = parse_query(keyword, args.album)
+    try:
+        items = api.search_albums(text, args.page) if kind == "album" else api.search(text, args.page)
+    except ApiError as e:
+        print(f"搜索失败: {e}")
+        return 1
+    if not items:
+        print(f"没有搜到「{text}」")
+        return 1
+    show_results(items, kind, text, args.page, args.quality)
+    nums = parse_selection(selection, len(items))
+    if not nums:
+        print(f"\n序号无效: {selection}（可写 1、1,3、3-6 或 all）")
+        return 2
+    results = []
+    for i in nums:
+        if kind == "album":
+            results.append(download_album(api, items[i - 1], args))
+        else:
+            results.append(download_song(api, items[i - 1], args))
+        time.sleep(0.3)
+    ok = sum(results)
+    if kind == "album":
+        print(f"\n完成：共 {len(results)} 张专辑，其中 {len(results) - ok} 张有曲目未能下载")
+    else:
+        print(f"\n完成：成功 {ok} 首，失败 {len(results) - ok} 首")
+    return 0 if ok == len(results) else 1
+
+
+def run_interactive(api, args, keyword=None):
+    """交互模式：关键词 -> 翻页 / 选序号 -> 下载，循环直到退出。"""
+    print(BANNER.format(output=os.path.abspath(args.output)))
+    while True:
+        if keyword is None:
+            keyword = ask("\n请输入歌名 / 歌手 / 专辑关键词（回车或 q 退出）: ")
+            if not keyword or keyword.lower() in ("q", "quit", "exit"):
+                return 0
+        kind, text = parse_query(keyword, args.album)
+        page, items = max(args.page, 1), None
+        while True:
+            if items is None:
+                try:
+                    found = api.search_albums(text, page) if kind == "album" else api.search(text, page)
+                except ApiError as e:
+                    print(f"搜索失败: {e}")
+                    break
+                if not found:
+                    if page > 1:
+                        print("没有更多结果了")
+                        page -= 1
+                        continue
+                    print(f"没有搜到「{text}」")
+                    break
+                items = found
+                show_results(items, kind, text, page, args.quality)
+            sel = ask("输入序号下载（如 1 / 1,3-5 / all）  n=下一页  b=上一页  回车=新搜索  q=退出: ")
+            if sel is None:
+                return 0
+            cmd = sel.lower()
+            if cmd in ("q", "quit", "exit"):
+                return 0
+            if cmd == "":
+                break
+            if cmd in ("n", "next"):
+                page, items = page + 1, None
+                continue
+            if cmd in ("b", "p"):
+                page, items = max(1, page - 1), None
+                continue
+            nums = parse_selection(sel, len(items))
+            if not nums:
+                print("  看不懂这个输入，请输入序号")
+                continue
+            for i in nums:
+                if kind == "album":
+                    download_album(api, items[i - 1], args)
+                else:
+                    download_song(api, items[i - 1], args)
+                time.sleep(0.3)
+        keyword = None
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(
+        description="QQ音乐搜索下载小工具",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="Cookie 说明（下载 VIP 歌曲需要 VIP 账号）:\n"
+               "  浏览器登录 y.qq.com -> F12 -> Network -> 任一请求的 Request Headers 里\n"
+               "  复制整行 Cookie，存成脚本同目录下的 cookie.txt（自动读取），\n"
+               "  或用 --cookie-file 指定文件 / --cookie 直接传入。",
+    )
+    parser.add_argument("keyword", nargs="*", help="搜索关键词；不填则进入交互模式")
+    parser.add_argument("-n", "--numbers", help="直接下载的序号，如 1,3-5 或 all；不填则搜索后手动选择")
+    parser.add_argument("-f", "--first", action="store_true", help="等价于 -n 1")
+    parser.add_argument("-p", "--page", type=int, default=1, help="搜索页码，默认 1")
+    parser.add_argument("-q", "--quality", choices=["auto", "128", "320", "flac"], default="auto",
+                        help="音质：auto（默认，优先 320k，拿不到降到 128k）/ 128 / 320 / flac")
+    parser.add_argument("-o", "--output", default="downloads", help="保存目录，默认 ./downloads")
+    parser.add_argument("-l", "--lyrics", action="store_true", help="同时保存歌词（.lrc）")
+    parser.add_argument("-c", "--cover", action="store_true", help="把封面写进音频文件（MP3 / FLAC）")
+    parser.add_argument("-a", "--album", action="store_true",
+                        help="搜索并下载整张专辑（也可以在关键词前加「专辑 」）")
+    parser.add_argument("--cookie", help="登录 Cookie 字符串")
+    parser.add_argument("--cookie-file", help="保存 Cookie 的文本文件，默认读取脚本目录下的 cookie.txt")
+    return parser
+
+
+def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+    args = build_parser().parse_args(argv)
+    try:
+        api = QQMusic(load_cookie(args))
+    except OSError as e:
+        print(f"读取 Cookie 文件失败: {e}")
+        return 2
+    if api.key:
+        print(f"已加载登录 Cookie（uin={api.uin}），可下载该账号有权限的歌曲")
+    try:
+        if args.keyword:
+            keyword = " ".join(args.keyword)
+            if args.numbers is None and not args.first:
+                return run_interactive(api, args, keyword)
+            return run_direct(api, args, keyword)
+        return run_interactive(api, args)
+    except KeyboardInterrupt:
+        print("\n已取消")
+        return 130
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception:
+        # 双击运行时窗口会一闪而过，所以崩溃时停下来让人看到报错
+        import traceback
+        traceback.print_exc()
+        if sys.stdin.isatty():
+            ask("\n程序出错了，按回车键退出...")
+        sys.exit(1)
