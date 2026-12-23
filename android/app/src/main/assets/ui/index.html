@@ -1,0 +1,507 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light">
+<title>QQ音乐下载</title>
+<style>
+  :root { --brand: #31c27c; --brand-dark: #28a86a; --bg: #f5f6f7; --card: #fff; --text: #222; --sub: #8a8f99;
+          --line: #ececec; --danger: #d93025; --warn: #e08700; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; }
+  body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; background: var(--bg); color: var(--text);
+         font: 15px/1.4 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+  button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+  .hidden { display: none !important; }
+  input[type=checkbox] { appearance: none; -webkit-appearance: none; width: 22px; height: 22px; margin: 0; flex: none;
+                         border: 1.5px solid #c5c9cf; border-radius: 50%; background: #fff no-repeat center / 14px; }
+  input[type=checkbox]:checked { border-color: var(--brand); background-color: var(--brand);
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-7' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
+
+  .topbar { display: flex; align-items: center; gap: 8px; padding: 10px 12px; background: var(--brand); color: #fff; }
+  .topbar h1 { flex: 1; margin: 0; font-size: 17px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .topbar .back { width: 32px; height: 32px; margin-left: -6px; border-radius: 50%; font-size: 26px; line-height: 30px; }
+  .chip { padding: 2px 8px; border-radius: 999px; font-size: 12px; background: rgba(255,255,255,.22); white-space: nowrap; }
+  .chip.on { background: #fff; color: var(--brand-dark); }
+
+  main { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+  .view { padding: 10px 12px calc(16px + env(safe-area-inset-bottom)); }
+
+  .searchbar { display: flex; gap: 8px; }
+  .searchbar input { flex: 1; min-width: 0; height: 40px; padding: 0 12px; border: 0; border-radius: 20px; background: var(--card);
+                     font: inherit; color: inherit; outline: none; }
+  .searchbar button { height: 40px; padding: 0 18px; border-radius: 20px; background: var(--card); color: var(--brand-dark); font-weight: 600; }
+  .searchbar button:disabled { color: var(--sub); }
+
+  .segmented { display: flex; margin: 10px 0 2px; background: #e6e8ea; border-radius: 10px; padding: 3px; }
+  .segmented button { flex: 1; height: 32px; border-radius: 8px; color: var(--sub); }
+  .segmented button.on { background: var(--card); color: var(--text); font-weight: 600; }
+
+  .hint { margin: 10px 2px 4px; color: var(--sub); font-size: 13px; }
+  .hint.error { color: var(--danger); }
+
+  .list { list-style: none; margin: 4px 0 0; padding: 0; background: var(--card); border-radius: 12px; overflow: hidden; }
+  .item { border-bottom: 1px solid var(--line); }
+  .item:last-child { border-bottom: 0; }
+  .item label, .item .row { display: flex; align-items: center; gap: 10px; min-height: 60px; padding: 8px 12px; }
+  .item .text { flex: 1; min-width: 0; }
+  .item .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .item .sub { margin-top: 2px; color: var(--sub); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .item .meta { flex: none; text-align: right; color: var(--sub); font-size: 12px; line-height: 1.5; }
+  .item .arrow { flex: none; color: var(--sub); font-size: 22px; }
+  .tag { display: inline-block; margin-left: 6px; padding: 0 5px; border: 1px solid var(--warn); border-radius: 4px;
+         color: var(--warn); font-size: 10px; line-height: 15px; vertical-align: 1px; }
+  .empty { padding: 36px 12px; text-align: center; color: var(--sub); }
+
+  .more { display: block; width: 100%; height: 42px; margin-top: 10px; border-radius: 12px; background: var(--card); color: var(--brand-dark); }
+  .more:disabled { color: var(--sub); }
+
+  .tracks-head { display: flex; align-items: center; gap: 10px; margin: 4px 0 8px; }
+  .tracks-head .t { flex: 1; min-width: 0; font-size: 13px; color: var(--sub); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .btn { height: 34px; padding: 0 14px; border-radius: 17px; background: var(--card); color: var(--brand-dark); font-weight: 600; }
+  .btn.ghost { color: var(--sub); }
+  .btn:disabled { color: var(--sub); opacity: .45; }
+
+  .row-actions { display: flex; gap: 8px; margin: 8px 0; }
+  .task { padding: 10px 12px; }
+  .task .top { display: flex; align-items: baseline; gap: 8px; }
+  .task .name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .task .state { flex: none; font-size: 12px; color: var(--sub); }
+  .task .state.ok { color: var(--brand-dark); }
+  .task .state.bad { color: var(--danger); }
+  .task .msg { margin-top: 2px; color: var(--sub); font-size: 12px; word-break: break-all; }
+  .bar { height: 4px; margin-top: 6px; border-radius: 2px; background: var(--line); overflow: hidden; }
+  .bar i { display: block; height: 100%; width: 0; background: var(--brand); transition: width .2s; }
+
+  .setting { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 50px; padding: 8px 12px;
+             background: var(--card); border-bottom: 1px solid var(--line); }
+  .setting:last-of-type { border-bottom: 0; }
+  .setting.col { flex-direction: column; align-items: stretch; }
+  .setting.col > span { color: var(--text); }
+  .setting select { height: 34px; padding: 0 8px; border: 1px solid var(--line); border-radius: 8px; background: #fff; font: inherit; }
+  .setting textarea { width: 100%; height: 96px; margin: 8px 0; padding: 8px; border: 1px solid var(--line); border-radius: 8px;
+                      font: 12px/1.4 monospace; resize: vertical; }
+  .setting .small { color: var(--sub); font-size: 12px; }
+  .about { margin-top: 16px; color: var(--sub); font-size: 12px; text-align: center; }
+
+  .actionbar { display: flex; align-items: center; gap: 12px; padding: 8px 12px; background: var(--card); border-top: 1px solid var(--line); }
+  .actionbar span { flex: 1; color: var(--sub); font-size: 13px; }
+  .actionbar .primary { height: 38px; padding: 0 20px; border-radius: 19px; background: var(--brand); color: #fff; font-weight: 600; }
+  .actionbar .primary:disabled { background: #e6e8ea; color: var(--sub); }
+
+  .tabs { display: flex; padding-bottom: env(safe-area-inset-bottom); background: var(--card); border-top: 1px solid var(--line); }
+  .tabs button { position: relative; flex: 1; height: 52px; color: var(--sub); }
+  .tabs button.on { color: var(--brand-dark); font-weight: 600; }
+  .badge { position: absolute; top: 6px; left: 50%; margin-left: 8px; min-width: 18px; height: 18px; padding: 0 5px;
+           border-radius: 9px; background: var(--danger); color: #fff; font-size: 11px; line-height: 18px; }
+
+  .toast { position: fixed; left: 50%; bottom: 110px; max-width: 86vw; transform: translateX(-50%); padding: 10px 16px;
+           border-radius: 10px; background: rgba(30,30,30,.9); color: #fff; font-size: 14px; white-space: pre-wrap; z-index: 9; }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <button id="back" class="back hidden" aria-label="返回">‹</button>
+  <h1 id="title">QQ音乐下载</h1>
+  <span id="login" class="chip"></span>
+</header>
+
+<main>
+  <section id="view-search" class="view">
+    <form id="search-form" class="searchbar">
+      <input id="kw" type="search" placeholder="歌名 / 歌手 / 专辑" autocomplete="off" enterkeyhint="search">
+      <button id="go" type="submit">搜索</button>
+    </form>
+    <div class="segmented">
+      <button data-kind="song" class="on">歌曲</button>
+      <button data-kind="album">专辑</button>
+    </div>
+    <div id="hint" class="hint">输入关键词开始搜索。保存目录：手机「下载/qqmusic」</div>
+    <ul id="results" class="list"></ul>
+    <button id="more" class="more hidden">加载更多</button>
+  </section>
+
+  <section id="view-tracks" class="view hidden">
+    <div class="tracks-head">
+      <div id="tracks-title" class="t"></div>
+      <button id="pick-all" class="btn ghost">全选</button>
+      <button id="download-album" class="btn">下载整张</button>
+    </div>
+    <ul id="tracks" class="list"></ul>
+  </section>
+
+  <section id="view-downloads" class="view hidden">
+    <div class="hint">文件保存在手机的「下载/qqmusic」目录，专辑会各建一个文件夹。</div>
+    <div class="row-actions">
+      <button id="stop" class="btn ghost">停止</button>
+      <button id="clear" class="btn ghost">清除已结束</button>
+    </div>
+    <ul id="tasks" class="list"></ul>
+  </section>
+
+  <section id="view-settings" class="view hidden">
+    <label class="setting"><span>无视 VIP 歌曲<small id="vip-note" class="small"></small></span><input type="checkbox" id="opt-skip"></label>
+    <label class="setting"><span>保存歌词</span><input type="checkbox" id="opt-lyrics"></label>
+    <label class="setting"><span>封面写进音频文件</span><input type="checkbox" id="opt-cover"></label>
+    <label class="setting"><span>音质</span>
+      <select id="opt-quality">
+        <option value="auto">自动（优先 320k）</option>
+        <option value="128">128k</option>
+        <option value="320">320k</option>
+        <option value="flac">FLAC 无损</option>
+      </select>
+    </label>
+    <div class="setting col">
+      <span>登录 Cookie</span>
+      <span class="small">下载 VIP 歌曲需要。在电脑浏览器登录 y.qq.com，按 F12 → Network，随便点开一个请求，复制 Request Headers 里整行 Cookie 的值。只保存在手机上。</span>
+      <textarea id="opt-cookie" placeholder="粘贴 Cookie…" spellcheck="false"></textarea>
+      <div class="row-actions">
+        <button id="save-cookie" class="btn">保存 Cookie</button>
+        <button id="clear-cookie" class="btn ghost">清除</button>
+      </div>
+    </div>
+    <div id="about" class="about"></div>
+  </section>
+</main>
+
+<div id="actionbar" class="actionbar hidden">
+  <span id="picked"></span>
+  <button id="download" class="primary">下载选中</button>
+</div>
+
+<nav class="tabs">
+  <button data-view="search" class="on">搜索</button>
+  <button data-view="downloads">下载<span id="badge" class="badge hidden"></span></button>
+  <button data-view="settings">设置</button>
+</nav>
+
+<div id="toast" class="toast hidden"></div>
+
+<script>
+(() => {
+  'use strict';
+  const $ = (id) => document.getElementById(id);
+  const fmt = {
+    time: (s) => `${String(Math.floor((s || 0) / 60)).padStart(2, '0')}:${String((s || 0) % 60).padStart(2, '0')}`,
+    size: (n) => (!n ? '-' : n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))}KB` : `${(n / 1048576).toFixed(1)}MB`),
+  };
+
+  // ---- 和后台（Python）通信：所有调用都是立即返回的，耗时操作靠轮询 ----
+  function call(method, args) {
+    const bridge = window.NativeBridge;
+    if (!bridge) throw new Error('页面不在应用里打开，没法调用后台');
+    const res = JSON.parse(bridge.call(method, JSON.stringify(args || {})));
+    if (!res || typeof res.ok !== 'boolean') throw new Error('后台返回了看不懂的内容');
+    if (!res.ok) throw new Error(res.error || '操作失败');
+    return res;
+  }
+
+  const state = {
+    settings: null, searchId: null, kind: 'song',
+    page: 0, finished: false, items: [],          // 搜索结果
+    album: null, trackItems: [],                  // 当前打开的专辑和它的曲目
+    picked: new Set(),                            // 搜索结果里勾选的 song mid
+    trackPicked: new Set(),
+    jobs: new Map(), tasks: [], tasksActive: false, polling: null, view: 'search',
+  };
+  const key = (item) => item.mid || `#${item.index}`;
+  const currentList = () => (state.view === 'tracks' ? state.trackItems : state.items);
+  const currentPicked = () => (state.view === 'tracks' ? state.trackPicked : state.picked);
+
+  let toastTimer = null;
+  function toast(text, long) {
+    $('toast').textContent = text;
+    $('toast').classList.remove('hidden');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => $('toast').classList.add('hidden'), long ? 5000 : 2200);
+  }
+
+  // ---- 轮询：把搜索任务的结果交回去，同时刷新下载队列 ----
+  function waitJob(job) {
+    return new Promise((resolve, reject) => {
+      state.jobs.set(job, { resolve, reject, since: Date.now() });
+      startPolling();
+    });
+  }
+  function startPolling() {
+    if (state.polling) return;
+    state.polling = setInterval(poll, 400);
+    poll();
+  }
+  function stopPolling() {
+    clearInterval(state.polling);
+    state.polling = null;
+  }
+  function poll() {                                // 一进来就问一次：刚加入队列时 tasksActive 还是 false，不能据此不问
+    let res;
+    try {
+      res = call('poll', { jobs: [...state.jobs.keys()] });
+    } catch (e) {
+      for (const w of state.jobs.values()) w.reject(e);
+      state.jobs.clear();
+      stopPolling();
+      toast(e.message, true);
+      return;
+    }
+    for (const [job, r] of Object.entries(res.jobs)) {
+      const w = state.jobs.get(job);
+      if (!w) continue;
+      state.jobs.delete(job);
+      if (r.ok) w.resolve(r.data); else w.reject(new Error(r.error));
+    }
+    for (const [job, w] of state.jobs) {          // 2 分钟还没回来的任务当作失败，免得一直转
+      if (Date.now() - w.since > 120000) { state.jobs.delete(job); w.reject(new Error('后台太慢，没有回应')); }
+    }
+    renderTasks(res.tasks);
+    state.tasksActive = res.active;
+    if (!state.jobs.size && !res.active) stopPolling();
+  }
+
+  // ---- 搜索结果 / 专辑曲目 ----
+  function row(item, kind) {
+    const li = document.createElement('li');
+    li.className = 'item';
+    li.dataset.key = key(item);
+    if (kind === 'album') {
+      li.innerHTML = `<div class="row"><div class="text"><div class="name">${esc(item.name)}</div>
+        <div class="sub">${esc(item.singer)}${item.date ? ' · ' + esc(item.date) : ''}</div></div><span class="arrow">›</span></div>`;
+      li.querySelector('.row').onclick = () => openAlbum(item);
+      return li;
+    }
+    const sizes = item.sizes || {}, q = state.settings.quality;
+    const size = sizes[q === 'auto' ? '320' : q] || sizes[q === 'auto' ? '128' : '320'] || sizes['128'];
+    li.innerHTML = `<label><input type="checkbox"><div class="text"><div class="name">${esc(item.name)}${item.vip ? '<span class="tag">VIP</span>' : ''}</div>
+      <div class="sub">${esc((item.singers || []).join('、'))}${item.album ? ' · ' + esc(item.album) : ''}</div></div>
+      <div class="meta"><div>${fmt.time(item.interval)}</div><div>${fmt.size(size)}</div></div></label>`;
+    const box = li.querySelector('input');
+    box.onchange = () => { box.checked ? currentPicked().add(key(item)) : currentPicked().delete(key(item)); updateBar(); };
+    box.checked = currentPicked().has(key(item));
+    return li;
+  }
+  function esc(text) {
+    return String(text ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+  function showList(listEl, items, kind, reset) {
+    if (reset) listEl.innerHTML = '';
+    else listEl.querySelector('.empty')?.remove();
+    if (!listEl.children.length && !items.length) {
+      listEl.innerHTML = `<li class="empty">这里什么都没有</li>`;
+    }
+    for (const item of items) listEl.appendChild(row(item, kind));
+  }
+  function setHint(text, isError) {
+    $('hint').textContent = text;
+    $('hint').classList.toggle('error', !!isError);
+  }
+  function applyPage(data, listEl, kind, reset) {
+    if (reset) { state.items = data.items; state.picked.clear(); }
+    else state.items = state.items.concat(data.items);
+    state.page = data.page;
+    state.finished = data.finished;
+    showList(listEl, state.items, kind, reset);
+    listEl.classList.toggle('hidden', !state.items.length);
+    if (data.empty) setHint(data.empty, true);
+    else if (data.note) setHint(data.note);
+    else if (reset) setHint(kind === 'album'
+      ? `「${$('kw').value.trim()}」第 1 页，共 ${state.items.length} 张专辑。点一张可以看它的曲目`
+      : `「${$('kw').value.trim()}」第 1 页，共 ${state.items.length} 条。勾选后点「下载选中」`);
+    else setHint(`已经加载 ${state.items.length} 条`);
+    const more = $('more');
+    more.classList.toggle('hidden', !!data.empty);
+    more.disabled = state.finished;
+    more.textContent = state.finished ? '已经到底了' : '加载更多';
+    updateBar();
+  }
+  async function search(text, page) {
+    const kind = state.kind;
+    const r = call(page > 1 ? 'page' : 'search', { text, kind, search_id: state.searchId, page });
+    state.searchId = r.search_id;
+    $('go').disabled = true;
+    $('more').disabled = true;
+    try {
+      const data = await waitJob(r.job);
+      if (r.search_id !== state.searchId) return;         // 期间又搜了别的，这个结果不要了
+      applyPage(data, $('results'), kind, page === 1);
+    } catch (e) {
+      if (page === 1) { state.items = []; state.picked.clear(); showList($('results'), [], kind, true); }
+      setHint(`搜索失败：${e.message}`, true);
+      $('more').disabled = state.finished;
+    }
+    $('go').disabled = false;
+    updateBar();
+  }
+
+  async function openAlbum(album) {
+    state.album = album;
+    $('tracks-title').textContent = `${album.name} · ${album.singer}`;
+    $('tracks').innerHTML = `<li class="empty">正在取曲目…</li>`;
+    state.trackItems = []; state.trackPicked.clear();
+    showView('tracks');
+    history.pushState({ tracks: true }, '');
+    try {
+      const data = await waitJob(call('tracks', { album }).job);
+      if (state.album !== album) return;
+      state.trackItems = data.items;
+      showList($('tracks'), data.items, 'song', true);
+      $('tracks-title').textContent = `${album.name} · ${album.singer} · 共 ${data.items.length} 首`;
+    } catch (e) {
+      $('tracks').innerHTML = `<li class="empty">取专辑曲目失败：${esc(e.message)}</li>`;
+    }
+    updateBar();
+  }
+  function leaveAlbum() {
+    if (state.view !== 'tracks') return;
+    state.album = null; state.trackItems = []; state.trackPicked.clear();
+    showView('search');
+    updateBar();
+  }
+
+  // ---- 下载 ----
+  function updateBar() {
+    const picked = currentPicked(), n = picked.size;
+    $('picked').textContent = n ? `已选 ${n} 首` : '勾选要下载的歌曲';
+    $('download').disabled = !n;
+    // 专辑列表没有勾选框（点开看曲目再选），所以那一屏不显示这栏
+    $('actionbar').classList.toggle('hidden', !(state.view === 'tracks' || (state.view === 'search' && state.kind !== 'album')));
+  }
+  function download(kind, items) {
+    try {
+      const r = call('download', { kind, items });
+      const n = r.task_ids.length;
+      toast(n ? `已加入下载队列：${n} ${kind === 'album' ? '张专辑' : '首'}` : '没有可下载的条目');
+      if (kind === 'song') { currentPicked().clear(); renderPicked(); }
+      startPolling();
+    } catch (e) { toast(`加入下载队列失败：${e.message}`, true); }
+  }
+  function renderPicked() {
+    const picked = currentPicked();
+    for (const li of document.querySelectorAll('#results .item, #tracks .item')) {
+      const box = li.querySelector('input');
+      if (box) box.checked = picked.has(li.dataset.key);
+    }
+    updateBar();
+  }
+  function renderTasks(tasks) {
+    state.tasks = tasks;
+    const el = $('tasks');
+    el.innerHTML = tasks.length ? '' : `<li class="empty">还没有下载任务</li>`;
+    for (const t of tasks) {
+      const li = document.createElement('li');
+      li.className = 'item task';
+      const bad = t.state === '失败' || t.state === '部分失败';
+      const pct = t.total ? Math.min(100, Math.floor(t.done * 100 / t.total)) : 0;
+      li.innerHTML = `<div class="top"><div class="name">${esc(t.title)}</div>
+        <span class="state ${bad ? 'bad' : t.state === '完成' ? 'ok' : ''}">${esc(t.state)}</span></div>
+        ${t.message ? `<div class="msg">${esc(t.message)}</div>` : ''}
+        <div class="bar"><i style="width:${pct}%"></i></div>`;
+      el.appendChild(li);
+    }
+    const busy = tasks.filter((t) => t.state === '等待中' || t.state === '下载中').length;
+    $('badge').textContent = busy;
+    $('badge').classList.toggle('hidden', !busy);
+    $('stop').disabled = !busy;
+    $('clear').disabled = !tasks.some((t) => t.state === '完成' || t.state === '失败' || t.state === '部分失败' || t.state === '已停止');
+  }
+
+  // ---- 视图切换 ----
+  function showView(name) {
+    state.view = name;
+    for (const v of ['search', 'tracks', 'downloads', 'settings']) $('view-' + v).classList.toggle('hidden', v !== name);
+    document.querySelectorAll('.tabs button').forEach((b) => b.classList.toggle('on', b.dataset.view === name || (name === 'tracks' && b.dataset.view === 'search')));
+    $('back').classList.toggle('hidden', name !== 'tracks');
+    if (name !== 'tracks' && history.state && history.state.tracks) history.back();   // 离开曲目页时把浏览历史也对齐，免得返回键要多按一次
+    $('title').textContent = { search: 'QQ音乐下载', tracks: '专辑曲目', downloads: '下载', settings: '设置' }[name];
+    if (name === 'downloads') { renderTasks(state.tasks); startPolling(); }
+    updateBar();
+  }
+
+  function rerender() {                              // 音质变了之后，列表里显示的文件大小也要跟着变
+    if (state.view === 'tracks') showList($('tracks'), state.trackItems, 'song', true);
+    else if (state.items.length) showList($('results'), state.items, state.kind, true);
+    updateBar();
+  }
+
+  // ---- 设置 ----
+  function applySettings(s) {
+    state.settings = s;
+    $('opt-skip').checked = !!s.skip_vip;
+    $('opt-lyrics').checked = !!s.lyrics;
+    $('opt-cover').checked = !!s.cover;
+    $('opt-quality').value = s.quality || 'auto';
+    $('opt-cookie').value = '';
+    $('login').textContent = s.logged_in ? '已登录' : '未登录';
+    $('login').classList.toggle('on', !!s.logged_in);
+    $('vip-note').textContent = s.logged_in ? '' : '（没有登录时建议打开）';
+  }
+  function saveSetting(change) {
+    try { applySettings(call('settings_set', change)); }
+    catch (e) { toast(`保存失败：${e.message}`, true); }
+  }
+
+  // ---- 事件 ----
+  $('search-form').onsubmit = (e) => {
+    e.preventDefault();
+    const text = $('kw').value.trim();
+    if (text) search(text, 1);
+  };
+  document.querySelectorAll('.segmented button').forEach((b) => b.onclick = () => {
+    if (b.dataset.kind === state.kind) return;
+    state.kind = b.dataset.kind;
+    document.querySelectorAll('.segmented button').forEach((x) => x.classList.toggle('on', x === b));
+    const text = $('kw').value.trim();
+    if (text) search(text, 1);
+  });
+  $('more').onclick = () => { const text = $('kw').value.trim(); if (text && !state.finished) search(text, state.page + 1); };
+  $('download').onclick = () => {
+    const picked = currentPicked();
+    const items = currentList().filter((i) => picked.has(key(i)));
+    download('song', items);
+  };
+  $('pick-all').onclick = () => {
+    const all = state.trackPicked.size === state.trackItems.length;
+    state.trackPicked.clear();
+    if (!all) for (const i of state.trackItems) state.trackPicked.add(key(i));
+    renderPicked();
+  };
+  $('download-album').onclick = () => download('album', [state.album]);
+  $('back').onclick = () => {                       // 从专辑曲目退回搜索结果，顺便把浏览历史也对齐
+    if (history.state && history.state.tracks) history.back(); else leaveAlbum();
+  };
+  window.onpopstate = leaveAlbum;                 // 安卓的返回键：WebView 后退时会触发
+  $('stop').onclick = () => { try { call('stop', {}); toast('当前这一项下完就停'); } catch (e) { toast(e.message, true); } };
+  $('clear').onclick = () => { try { renderTasks(call('tasks_clear', {}).tasks); } catch (e) { toast(e.message, true); } };
+  document.querySelectorAll('.tabs button').forEach((b) => b.onclick = () => showView(b.dataset.view));
+  $('opt-skip').onchange = (e) => {
+    saveSetting({ skip_vip: e.target.checked });
+    const text = $('kw').value.trim();
+    if (text && state.items.length) search(text, 1);       // 这个开关决定搜索结果里有没有 VIP
+  };
+  $('opt-lyrics').onchange = (e) => saveSetting({ lyrics: e.target.checked });
+  $('opt-cover').onchange = (e) => saveSetting({ cover: e.target.checked });
+  $('opt-quality').onchange = (e) => { saveSetting({ quality: e.target.value }); rerender(); };
+  $('save-cookie').onclick = () => {
+    const value = $('opt-cookie').value.trim();
+    if (!value) return toast('先粘贴 Cookie');
+    saveSetting({ cookie: value });
+    $('opt-cookie').value = '';
+    toast('Cookie 已保存');
+  };
+  $('clear-cookie').onclick = () => { saveSetting({ cookie: '' }); $('opt-cookie').value = ''; toast('已清除 Cookie'); };
+
+  // ---- 启动 ----
+  try {
+    const hello = call('hello', {});
+    applySettings(hello.settings);
+    $('about').textContent = `安卓版 v${hello.version} · 文件保存在「${hello.dir}」`;
+  } catch (e) {
+    setHint(`后台没有启动成功：${e.message}`, true);
+    $('login').textContent = '后台出错';
+    $('go').disabled = true;
+  }
+  updateBar();
+})();
+</script>
+</body>
+</html>

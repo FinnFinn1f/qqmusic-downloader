@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 启动图标的前景：一个白色的八分音符，画在自适应图标中央的安全区里 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M46,34 L74,39.5 L74,47 L46,41.5 Z M46,38 h5 v26 h-5 Z M69,44 h5 v26 h-5 Z
+                          M31.5,64 a9.5,7 0 1 0 19,0 a9.5,7 0 1 0 -19,0 Z
+                          M54.5,70 a9.5,7 0 1 0 19,0 a9.5,7 0 1 0 -19,0 Z" />
+</vector>

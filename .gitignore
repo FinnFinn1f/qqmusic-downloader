@@ -28,3 +28,15 @@ venv/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# 安卓：签名密钥和口令（丢了就没法给已安装的用户覆盖升级，务必备份）、本机 SDK 路径、构建产物
+android/keystore/
+android/keystore.properties
+android/local.properties
+android/.gradle/
+android/.kotlin/
+android/**/build/
+*.jks
+*.keystore
+*.apk
+*.aab

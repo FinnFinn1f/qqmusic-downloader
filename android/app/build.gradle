@@ -1,0 +1,73 @@
+import java.util.Properties
+
+plugins {
+    id "com.android.application"
+    id "com.chaquo.python"
+}
+
+// 发布签名放在 android/keystore.properties（不入库）。没有这个文件时退回调试签名，
+// 这样别人克隆了仓库也能直接构建出一个能安装的包。
+def keystoreFile = rootProject.file("keystore.properties")
+def keystoreProps = new Properties()
+if (keystoreFile.exists()) {
+    keystoreFile.withInputStream { keystoreProps.load(it) }
+}
+
+android {
+    namespace "com.finnfinn.qqmusic"
+    compileSdk 35
+
+    defaultConfig {
+        applicationId "com.finnfinn.qqmusic"
+        minSdk 29            // 把文件存进公开的「下载」目录（MediaStore）要从 Android 10 开始才不用申请权限
+        targetSdk 34         // 不设 35：安卓 15 起会强制内容画到状态栏、导航栏底下，网页界面会被系统栏挡住
+        versionCode 1
+        versionName "1.0.0"
+        ndk {
+            // 手机是 arm64-v8a；x86_64 留给模拟器。Chaquopy 要求显式列出要打包的 ABI
+            abiFilters += ["arm64-v8a", "x86_64"]
+        }
+    }
+
+    signingConfigs {
+        release {
+            if (keystoreFile.exists()) {
+                storeFile rootProject.file(keystoreProps["storeFile"])
+                storePassword keystoreProps["storePassword"]
+                keyAlias keystoreProps["keyAlias"]
+                keyPassword keystoreProps["keyPassword"]
+            }
+        }
+    }
+    buildTypes {
+        release {
+            // 不做代码压缩：Python 运行时靠反射加载，压缩规则写起来得不偿失，这个包也不在乎大几百 KB
+            minifyEnabled false
+            signingConfig keystoreFile.exists() ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+chaquopy {
+    defaultConfig {
+        version "3.14"       // 和 qqmusic.py 在电脑上跑的 Python 版本一致（构建时要用同一版本的 Python 编译字节码）
+    }
+    sourceSets {
+        main {
+            // Python 代码来自两处：src/main/python（backend.py）和下面 copyCore 拷进来的 qqmusic.py
+            srcDir layout.buildDirectory.dir("generated/python")
+        }
+    }
+}
+
+// qqmusic.py 在仓库根目录，命令行、桌面界面、安卓版共用同一份。构建时只拷这一个文件进 APK；
+// 不把仓库根目录整个加进 Python 的来源目录，免得 cookie.txt、downloads/ 之类被打进安装包。
+def copyCore = tasks.register("copyCore", Copy) {
+    from("../../qqmusic.py")
+    into(layout.buildDirectory.dir("generated/python"))
+}
+tasks.matching { it.name.toLowerCase().contains("python") }.configureEach { dependsOn(copyCore) }

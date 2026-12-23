@@ -1,0 +1,6 @@
+// 顶层构建文件：只声明插件版本。
+// 版本组合：Android Gradle 插件 8.7 + Gradle 8.9 + JDK 17（Chaquopy 17.2 支持这两个插件的 7.3～9.5 版本）。
+plugins {
+    id "com.android.application" version "8.7.3" apply false
+    id "com.chaquo.python" version "17.2.0" apply false
+}

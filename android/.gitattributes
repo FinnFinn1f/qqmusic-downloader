@@ -1,0 +1,3 @@
+# gradlew 在 macOS / Linux 上要能直接运行：固定用 LF 换行；Windows 的批处理用 CRLF
+gradlew text eol=lf
+*.bat text eol=crlf

@@ -23,6 +23,7 @@ Cookie 说明（下载 VIP 歌曲需要 VIP 账号）:
 
 import argparse
 import base64
+import http.client
 import json
 import os
 import random
@@ -331,35 +332,56 @@ def load_cookie(args):
         return fh.read().strip()
 
 
-def fetch(url, dest, progress=True):
-    """流式下载到 dest（先写 .part，成功后改名），返回字节数。"""
+def fetch(url, dest, progress=True, retries=2):
+    """流式下载到 dest（先写 .part，成功后改名），返回字节数。
+    中途断开时保留已经下好的部分，用 Range 接着下，最多重试 retries 次。"""
     part = dest + ".part"
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": UA, "Referer": REFERER})
-        try:
-            resp = urllib.request.urlopen(req, timeout=30)
-        except urllib.error.HTTPError as e:
-            raise ApiError(f"HTTP {e.code} {e.reason}") from None
-        except OSError as e:
-            raise ApiError(f"网络错误: {e}") from None
-        try:
-            with resp, open(part, "wb") as fh:
+        done, total, start = 0, 0, time.time()        # done：已经写进 .part 的字节数
+        for attempt in range(retries + 1):
+            if attempt:
+                time.sleep(1)
+            headers = {"User-Agent": UA, "Referer": REFERER}
+            if done:
+                headers["Range"] = f"bytes={done}-"
+            req = urllib.request.Request(url, headers=headers)
+            try:
+                resp = urllib.request.urlopen(req, timeout=30)
+            except urllib.error.HTTPError as e:
+                raise ApiError(f"HTTP {e.code} {e.reason}") from None
+            except OSError as e:
+                raise ApiError(f"网络错误: {e}") from None
+            with resp:
                 ctype = resp.headers.get("Content-Type", "").lower()
                 if "html" in ctype or "json" in ctype:
                     raise ApiError("CDN 返回了错误页面（链接可能已失效）")
-                total = int(resp.headers.get("Content-Length") or 0)
-                done, start = 0, time.time()
-                while chunk := resp.read(64 * 1024):
-                    fh.write(chunk)
-                    done += len(chunk)
-                    if progress:
-                        show_progress(done, total, start)
-        except OSError as e:
-            raise ApiError(f"下载中断: {e}") from None
+                # 不支持续传的服务器会忽略 Range、回 200 和完整内容，那就从头下
+                resume = bool(done) and resp.status == 206
+                length = int(resp.headers.get("Content-Length") or 0)
+                if resume:
+                    m = re.search(r"/(\d+)$", resp.headers.get("Content-Range") or "")
+                    total = int(m.group(1)) if m else done + length
+                else:
+                    total, done = length, 0
+                error = ""
+                try:
+                    with open(part, "ab" if resume else "wb") as fh:
+                        while chunk := resp.read(64 * 1024):
+                            fh.write(chunk)
+                            done += len(chunk)
+                            if progress:
+                                show_progress(done, total, start)
+                except (OSError, http.client.HTTPException) as e:
+                    error = f"下载中断: {e}"
+                else:
+                    if not total or done >= total:
+                        break               # 下完了
+                    error = f"下载不完整 ({done}/{total} 字节)"
+                if attempt == retries:
+                    raise ApiError(error) from None
+                print(f"  ! {error}，接着下（第 {attempt + 1}/{retries} 次重试）")
         if not done:
             raise ApiError("下载内容为空")
-        if total and done != total:
-            raise ApiError(f"下载不完整 ({done}/{total} 字节)")
         os.replace(part, dest)
         return done
     finally:
