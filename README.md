@@ -53,13 +53,13 @@ python qqmusic.py [关键词] [选项]
 | `keyword` | 搜索关键词，多个词用空格分隔；不填则进入交互模式 |
 | `-n, --numbers` | 直接下载指定序号（如 `1`、`1,3-5`、`all`），不再询问 |
 | `-f, --first` | 等价于 `-n 1`，直接下载第一个结果 |
-| `-p, --page` | 搜索页码，默认 `1` |
+| `-p, --page` | 搜索结果的页码，默认 `1`；开了 `-s` 时指过滤掉 VIP 之后的页码 |
 | `-q, --quality` | 音质：`auto`（默认）/ `128` / `320` / `flac` |
 | `-o, --output` | 保存目录，默认 `./downloads` |
 | `-l, --lyrics` | 同时保存歌词 |
 | `-c, --cover` | 把封面写进音频文件（MP3 / FLAC） |
 | `-a, --album` | 搜索并下载整张专辑 |
-| `-s, --skip-vip` | 无视 VIP 歌曲：搜索结果里不显示，下载专辑时直接跳过 |
+| `-s, --skip-vip` | 无视 VIP 歌曲：搜索结果里不显示（自动往后多查几页，凑满 20 首），下载专辑时直接跳过 |
 | `--cookie` / `--cookie-file` | 登录 Cookie，见下文 |
 
 示例：
@@ -142,7 +142,10 @@ python qqmusic.py 晴天 -f -s         # 直接下载第一首能下载的
 python qqmusic.py -a 周杰伦 -s       # 下载专辑时跳过 VIP 曲目，只下能下的
 ```
 
-- **搜歌**：VIP 歌曲从列表里隐藏，并在列表下方注明本页隐藏了几首。序号按隐藏后的列表算。
+- **搜歌**：VIP 歌曲从列表里隐藏，列表下方注明这一页跳过了几首。序号按隐藏后的列表算。
+- **每页仍然凑满 20 首**：这一页不够时，工具会并发往后多查几页来补齐（最热的关键词实测 2 秒左右），不会留一个半空的列表，也不会因此误判成「没有更多结果」。序号和翻页（`n` / `b` / `-p`）都按过滤之后的页码算。
+- 已经查过的页会留着，来回翻不会重复请求。
+- 热门歌手排在前面的大多是 VIP，所以开了 `-s` 之后，列表会从翻唱、Live、Demo 这类版本里凑。这是按接口返回的顺序来的。
 - **下载专辑**：VIP 曲目直接跳过，不会逐首去尝试再报错；汇总里会写「跳过 N 首 VIP」。曲目文件名仍按专辑原顺序编号，所以被跳过的曲目会留空号。
 - 整张专辑都是 VIP 时不会下载任何文件，直接给出说明。
 - 跳过的曲目不算失败，退出码仍为 `0`。
@@ -197,7 +200,7 @@ python qqmusic.py -a 周杰伦 -s       # 下载专辑时跳过 VIP 曲目，只
 
 | 用途 | 接口 |
 | --- | --- |
-| 搜索单曲 | `c.y.qq.com/soso/fcgi-bin/search_for_qq_cp` |
+| 搜索单曲 | `c.y.qq.com/soso/fcgi-bin/search_for_qq_cp`（单页上限 30 条） |
 | 搜索专辑 | `u.y.qq.com/cgi-bin/musicu.fcg` → `music.search.SearchCgiService` / `DoSearchForQQMusicLite`，`search_type=2` |
 | 专辑曲目 | `c.y.qq.com/v8/fcg-bin/fcg_v8_album_info_cp.fcg?albummid=` |
 | 歌曲详情（取 media_mid） | `music.pf_song_detail_svr` / `get_song_detail_yqq` |

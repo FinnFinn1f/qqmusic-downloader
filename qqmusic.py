@@ -10,6 +10,7 @@
     python qqmusic.py 晴天 -l -c                保存歌词，并把封面写进音频文件
     python qqmusic.py -a 叶惠美 -f              搜索专辑并直接下载整张专辑（同样可以加 -l -c）
     python qqmusic.py 晴天 -f -s               无视 VIP 歌曲，下载第一首能下载的
+    python qqmusic.py -s                       交互模式下无视 VIP：列表里只有能下载的，每页仍凑满 20 首
     python qqmusic.py 晴天 -q 320 -o D:\\Music   指定音质与保存目录
 
 Cookie 说明（下载 VIP 歌曲需要 VIP 账号）:
@@ -33,6 +34,7 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -46,6 +48,9 @@ CDN_FALLBACK = "https://dl.stream.qqmusic.qq.com/"
 COVER_URL = "https://y.gtimg.cn/music/photo_new/T002R800x800M000{mid}.jpg?max_age=2592000"
 COVER_URL_SMALL = "https://y.gtimg.cn/music/photo_new/T002R300x300M000{mid}.jpg?max_age=2592000"
 PAGE_SIZE = 20
+API_PAGE = 30         # 搜索接口单页上限（再大也会被截到 30）：一次多拿一点，-s 凑页时能少发请求
+SCAN_WORKERS = 4      # -s 凑一页时，往后拉接口页的并发数
+SCAN_PAGES = 60       # -s 凑一页最多往后查这么多接口页（最热的关键词整个结果集也只有 50 页左右，这只是保险）
 
 # 音质名 -> (资源文件名前缀, 扩展名, 展示名)。字典顺序即降级顺序（高 -> 低）
 QUALITIES = {
@@ -205,10 +210,11 @@ class QQMusic:
     # ---- 搜索 ----
 
     def search(self, keyword, page=1):
+        """搜索单曲的第 page 页，每页最多 API_PAGE 条；没有更多结果时返回空列表。"""
         query = {
             "g_tk": 5381, "uin": self.uin, "format": "json", "inCharset": "utf-8", "outCharset": "utf-8",
             "notice": 0, "platform": "h5", "needNewCode": 1, "w": keyword, "zhidaqu": 1, "catZhida": 1,
-            "t": 0, "flag": 1, "ie": "utf-8", "sem": 1, "aggr": 0, "perpage": PAGE_SIZE, "n": PAGE_SIZE,
+            "t": 0, "flag": 1, "ie": "utf-8", "sem": 1, "aggr": 0, "perpage": API_PAGE, "n": API_PAGE,
             "p": page, "remoteplace": "txt.mqq.all",
         }
         url = SEARCH_URL + "?" + urllib.parse.urlencode(query, quote_via=urllib.parse.quote)
@@ -802,38 +808,127 @@ def ask(prompt):
         return None
 
 
-def do_search(api, args, kind, text, page):
-    """搜一页。开了 -s 时隐藏歌曲结果里的 VIP；专辑结果本身没有 VIP 标记，不筛。返回 (列表, 隐藏的数量)。"""
-    items = api.search_albums(text, page) if kind == "album" else api.search(text, page)
-    if kind == "song" and args.skip_vip:
-        return [s for s in items if not s.vip], sum(s.vip for s in items)
-    return items, 0
+class Pager:
+    """把接口的分页结果排成每页 PAGE_SIZE 条的显示页。
+
+    开了 -s 时，一个显示页要凑满 20 首非 VIP 歌曲，所以不够会往后多拉几个接口页；拉下来的结果都留着，
+    已经取过的页（往前翻或往后翻）不再发请求。
+    """
+
+    def __init__(self, api, args, kind, text):
+        self.api, self.kind, self.text = api, kind, text
+        self.skip = kind == "song" and args.skip_vip
+        self.pages = {}        # 显示页码 -> (条目列表, 列表下方的说明文字或 None)
+        self.hidden = 0        # 到目前为止按 -s 跳过的 VIP 总数
+        self.pending = []      # 已经拉下来、还没排进显示页的条目
+        self.next_api = 1      # 下一个要拉的接口页
+        self.done = False      # 接口已经返回过空页，结果取完了
+        self.vip_heavy = False # 这个关键词 VIP 很多，凑一页要往后查不少接口页
+
+    @property
+    def finished(self):
+        """接口的结果是否已经全部排进显示页。"""
+        return self.done and not self.pending
+
+    def page(self, number):
+        """第 number 个显示页，返回 (条目列表, 说明文字或 None)；还没排到的就往后取。"""
+        while len(self.pages) < number and not self.finished:
+            self._extend()
+        return self.pages.get(number, ([], None))
+
+    def _extend(self):
+        """往后排一个显示页。"""
+        number = len(self.pages) + 1
+        if self.kind == "album":
+            albums = self.api.search_albums(self.text, number)
+            self.done = self.done or not albums
+            self.pages[number] = (albums, None)
+            return
+        items, hidden, fetched = [], 0, 0
+        try:
+            # 已经拉回来的先排完；还要不要继续拉，看接口是否取完、有没有查到上限
+            while len(items) < PAGE_SIZE and (self.pending or (not self.done and fetched < SCAN_PAGES)):
+                if not self.pending:
+                    # 第一页只拉一个接口页就够大多数关键词用；不够的话之后每次并发多拉几页
+                    count = SCAN_WORKERS if fetched or self.vip_heavy else 1
+                    if fetched:
+                        self._status(f"正在跳过 VIP 往后找：已查 {fetched} 页，找到 {len(items)} 首…")
+                    self.pending = self._pull(count)
+                    fetched += count
+                    continue               # 拉回来可能是空的（已经到底），交给循环条件判断
+                song = self.pending.pop(0)
+                if self.skip and song.vip:
+                    hidden += 1
+                else:
+                    items.append(song)
+        finally:
+            self._status("")               # 中途出错或按 Ctrl+C 时也不要把状态行留在屏幕上
+        self.hidden += hidden
+        self.vip_heavy = fetched > 1
+        note = None
+        if hidden:
+            note = f"开了 -s：跳过 {hidden} 首 VIP" + (f"，往后多查了 {fetched - 1} 页" if fetched > 1 else "")
+        if len(items) < PAGE_SIZE:
+            end = "后面没有更多结果了" if self.done else f"已经查了 {fetched} 页，先显示找到的，按 n 继续"
+            note = f"{note}；{end}" if note else end
+        self.pages[number] = (items, note)
+
+    def _pull(self, count):
+        """拉接下来的 count 个接口页并按顺序拼成一个列表（count 大于 1 时并发）；遇到空页就说明结果取完了。"""
+        nums = list(range(self.next_api, self.next_api + count))
+        if count == 1:
+            pages = [self.api.search(self.text, nums[0])]
+        else:
+            with ThreadPoolExecutor(count) as pool:
+                pages = list(pool.map(lambda n: self.api.search(self.text, n), nums))
+        self.next_api = nums[-1] + 1
+        items = []
+        for page in pages:
+            if not page:
+                self.done = True
+                break
+            items += page
+        return items
+
+    def _status(self, text):
+        """在当前行刷新一条状态；输出不是终端时什么都不打印。"""
+        if sys.stdout.isatty():
+            sys.stdout.write("\r" + pad(text, 64))
+            sys.stdout.flush()
 
 
-def show_results(items, kind, text, page, quality, hidden=0):
-    """打印「关键词 第 N 页」和对应的列表（歌曲或专辑）。"""
+def show_results(items, kind, text, page, quality, note=None):
+    """打印「关键词 第 N 页」和对应的列表（歌曲或专辑）；note 是列表下面的一行说明。"""
     print(f"\n「{text}」第 {page} 页：")
     if kind == "album":
         print_album_table(items)
     else:
         print_table(items, quality)
-    if hidden:
-        print(f"（开了 -s，本页隐藏了 {hidden} 首 VIP 歌曲）")
+    if note:
+        print(f"（{note}）")
+
+
+def nothing_found(pager, text):
+    """第一页就没有可显示的结果时的提示。"""
+    if pager.skip and pager.hidden:
+        return f"没有搜到「{text}」里非 VIP 的歌曲（已按 -s 隐藏 {pager.hidden} 首 VIP）"
+    return f"没有搜到「{text}」"
 
 
 def run_direct(api, args, keyword):
-    """命令行给了 -n / -f：搜一页，直接下载指定序号。"""
+    """命令行给了 -n / -f：搜第 -p 页，直接下载指定序号。"""
     selection = "1" if args.first else args.numbers
     kind, text = parse_query(keyword, args.album)
+    pager, page = Pager(api, args, kind, text), max(args.page, 1)
     try:
-        items, hidden = do_search(api, args, kind, text, args.page)
+        items, note = pager.page(page)
     except ApiError as e:
         print(f"搜索失败: {e}")
         return 1
     if not items:
-        print(f"没有搜到「{text}」" + ("里非 VIP 的歌曲（本页都是 VIP，已按 -s 隐藏）" if hidden else ""))
+        print(nothing_found(pager, text) if page == 1 else f"「{text}」没有第 {page} 页")
         return 1
-    show_results(items, kind, text, args.page, args.quality, hidden)
+    show_results(items, kind, text, page, args.quality, note)
     nums = parse_selection(selection, len(items))
     if not nums:
         print(f"\n序号无效: {selection}（可写 1、1,3、3-6 或 all）")
@@ -862,23 +957,24 @@ def run_interactive(api, args, keyword=None):
             if not keyword or keyword.lower() in ("q", "quit", "exit"):
                 return 0
         kind, text = parse_query(keyword, args.album)
-        page, items = max(args.page, 1), None
+        pager, page = Pager(api, args, kind, text), max(args.page, 1)
         while True:
-            if items is None:
-                try:
-                    found, hidden = do_search(api, args, kind, text, page)
-                except ApiError as e:
-                    print(f"搜索失败: {e}")
+            try:
+                items, note = pager.page(page)
+            except ApiError as e:
+                print(f"搜索失败: {e}")
+                if page == 1:
                     break
-                if not found:
-                    if page > 1:
-                        print("没有更多结果了")
-                        page -= 1
-                        continue
-                    print(f"没有搜到「{text}」" + ("里非 VIP 的歌曲（已按 -s 隐藏）" if hidden else ""))
-                    break
-                items = found
-                show_results(items, kind, text, page, args.quality, hidden)
+                page -= 1          # 退回已经取到过的上一页，不用从头再搜
+                continue
+            if not items:
+                if page > 1:
+                    print("没有更多结果了")
+                    page -= 1
+                    continue
+                print(nothing_found(pager, text))
+                break
+            show_results(items, kind, text, page, args.quality, note)
             sel = ask("输入序号下载（如 1 / 1,3-5 / all）  n=下一页  b=上一页  回车=新搜索  q=退出: ")
             if sel is None:
                 return 0
@@ -888,10 +984,10 @@ def run_interactive(api, args, keyword=None):
             if cmd == "":
                 break
             if cmd in ("n", "next"):
-                page, items = page + 1, None
+                page += 1
                 continue
             if cmd in ("b", "p"):
-                page, items = max(1, page - 1), None
+                page = max(1, page - 1)
                 continue
             nums = parse_selection(sel, len(items))
             if not nums:
@@ -918,7 +1014,8 @@ def build_parser():
     parser.add_argument("keyword", nargs="*", help="搜索关键词；不填则进入交互模式")
     parser.add_argument("-n", "--numbers", help="直接下载的序号，如 1,3-5 或 all；不填则搜索后手动选择")
     parser.add_argument("-f", "--first", action="store_true", help="等价于 -n 1")
-    parser.add_argument("-p", "--page", type=int, default=1, help="搜索页码，默认 1")
+    parser.add_argument("-p", "--page", type=int, default=1,
+                        help="搜索结果的页码，默认 1（开了 -s 时指过滤掉 VIP 之后的页码）")
     parser.add_argument("-q", "--quality", choices=["auto", "128", "320", "flac"], default="auto",
                         help="音质：auto（默认，优先 320k，拿不到降到 128k）/ 128 / 320 / flac")
     parser.add_argument("-o", "--output", default="downloads", help="保存目录，默认 ./downloads")
@@ -927,7 +1024,7 @@ def build_parser():
     parser.add_argument("-a", "--album", action="store_true",
                         help="搜索并下载整张专辑（也可以在关键词前加「专辑 」）")
     parser.add_argument("-s", "--skip-vip", action="store_true",
-                        help="无视 VIP 歌曲：搜索结果里不显示，下载专辑时直接跳过")
+                        help="无视 VIP 歌曲：搜索结果里不显示（会自动往后多查几页，凑满 20 首），下载专辑时直接跳过")
     parser.add_argument("--cookie", help="登录 Cookie 字符串")
     parser.add_argument("--cookie-file", help="保存 Cookie 的文本文件，默认读取脚本目录下的 cookie.txt")
     return parser
@@ -946,7 +1043,7 @@ def main(argv=None):
     if api.key:
         print(f"已加载登录 Cookie（uin={api.uin}），可下载该账号有权限的歌曲")
     if args.skip_vip:
-        print("已开启 -s：搜索结果不显示 VIP 歌曲，下载专辑时跳过 VIP 曲目")
+        print("已开启 -s：搜索结果不显示 VIP 歌曲（自动往后多查几页，凑满 20 首），下载专辑时跳过 VIP 曲目")
     try:
         if args.keyword:
             keyword = " ".join(args.keyword)
