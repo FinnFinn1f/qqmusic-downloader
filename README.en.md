@@ -1,0 +1,289 @@
+# QQ Music Downloader
+
+[简体中文](README.md) | **English**
+
+A small Python tool that searches QQ Music for songs or albums and downloads them by number, with optional lyrics saving and cover-art embedding. It comes as a desktop GUI (`qqmusic_gui.pyw`), a command-line tool (`qqmusic.py`), and an Android app you can install on your phone.
+
+- **Zero dependencies**: Python standard library only, nothing to `pip install`
+- **Single songs or whole albums**
+- **Lyrics and cover art** on demand; covers are written straight into the audio file
+- Quality selection, paging, skipping files you already have, and resuming interrupted downloads from where they stopped
+- **Desktop GUI**: double-click `qqmusic_gui.pyw` to open a window, no command line needed
+- **Android app**: one `.apk` to install on your phone; files land in the phone's `Download/qqmusic` folder — see [Android app](#android-app)
+
+> For personal study and sampling only — please support the artists. VIP songs require the login Cookie of your own account, and whether they can be downloaded depends on that account's privileges.
+
+## Requirements
+
+Python 3.8 or newer (Windows / macOS / Linux). On Windows, double-clicking `qqmusic.py` starts the interactive mode.
+
+The GUI uses Python's built-in tkinter. The official Windows / macOS installers include it; some Linux distributions ship it as a separate package (Debian / Ubuntu: `sudo apt install python3-tk`).
+
+## Desktop GUI
+
+Don't want to deal with the command line? Just double-click `qqmusic_gui.pyw` (on Windows this opens no console window; `python qqmusic_gui.pyw` works too).
+
+![Desktop GUI](screenshot.png)
+
+- Type a keyword and press Enter to search, pick **歌曲** (Songs) or **专辑** (Albums), and page through results with **上一页 / 下一页** (Previous / Next)
+- **Double-click a row** to download it; or select several rows (hold `Ctrl` / `Shift`, `Ctrl+A` for all) and click **下载选中** (Download selected). **下载本页全部** (Download this page) is there too
+- The switches at the top map one-to-one onto the command-line options: skip VIP songs (`-s`), save lyrics (`-l`), embed cover art (`-c`), audio quality (`-q`), output folder (`-o`)
+- Searching and downloading run in the background, so you can keep searching and adding to the queue while it downloads. The download queue and log sit below, and the button in the bottom-right corner opens the output folder
+- **停止** (Stop) lets the current item finish and cancels the ones still waiting
+- The login Cookie is read from `cookie.txt` next to the script, same as on the command line; the title bar shows 已登录 (logged in) when one is loaded
+
+Keep `qqmusic_gui.pyw` in the same folder as `qqmusic.py`. You can pass command-line options at startup to pre-fill them, e.g. `python qqmusic_gui.pyw 晴天 -s -o D:\Music` runs that search with those options right away (`-n` / `-f` / `-p` only make sense on the command line and are ignored).
+
+## Android app
+
+Rather skip the computer altogether? Install the Android app on your phone. Requires **Android 10 or newer**.
+
+| Search | Downloads | Settings |
+| --- | --- | --- |
+| ![Android app: search](screenshot-android-search.png) | ![Android app: downloads](screenshot-android-downloads.png) | ![Android app: settings](screenshot-android-settings.png) |
+
+The app's interface is in Chinese.
+
+### Installing
+
+1. Download `qqmusic-downloader-<version>.apk` from [Releases](https://github.com/FinnFinn1f/qqmusic-downloader/releases)
+2. Open it on your phone (tap it in the browser once it has downloaded, or copy it over from your computer) and allow "install unknown apps" when asked
+3. Open the app. It asks for the network permission only — no storage permission, no ads, no analytics
+
+### Using it
+
+- Three tabs at the bottom: **搜索** (Search) / **下载** (Downloads) / **设置** (Settings)
+- Type a keyword to search for songs or albums, tick what you want and tap **下载选中** (Download selected). Tap an album to see its tracks and pick from them, or tap **下载整张** (Download album) to get the whole thing
+- The Downloads tab shows each item's progress, with **停止** (Stop — finishes the current item, cancels everything still queued) and **清除已结束** (Clear finished)
+- The settings mirror the command-line options: skip VIP songs (`-s`), save lyrics (`-l`), embed cover art (`-c`), audio quality (`-q`)
+- Files are saved to the phone's **`Download/qqmusic`** folder, with one subfolder per album. File names, lyrics and covers follow the same rules as on desktop
+- To download VIP songs, paste the login Cookie of your own account in Settings, just as on desktop. It is kept only in the app's private storage and removed when the app is uninstalled; it is never uploaded anywhere
+
+### Differences from the desktop version
+
+- The download queue lives in memory only: if the system kills the app, re-add whatever didn't finish (files that completed are still in the Download folder)
+- So keep the app in the foreground when downloading a lot. Downloads may be interrupted once the app goes to the background or the screen locks
+- There is no interactive command-line mode, no number arguments like `-n`, and no "open output folder" button. Everything else is there
+
+### Building it yourself
+
+The Android app packs the very same `qqmusic.py` with [Chaquopy](https://chaquo.com/chaquopy/), so the search, download and tagging logic is fully shared — only the interface is different, a mobile web page. The project lives in the `android/` folder:
+
+```bash
+cd android
+./gradlew assembleRelease          # on Windows: gradlew.bat assembleRelease
+# output: android/app/build/outputs/apk/release/app-release.apk
+```
+
+You need JDK 17 and the Android SDK (set the `ANDROID_HOME` environment variable, or put `sdk.dir` in `android/local.properties`). Without a signing configuration the build falls back to the debug key, which is fine for your own device but not for distribution; to sign properly, fill in `storeFile` / `storePassword` / `keyAlias` / `keyPassword` in `android/keystore.properties` (never commit that file or the key itself). `qqmusic.py` is copied in from the repository root by the build; nothing else from the repository ends up in the APK.
+
+## Quick start
+
+On the command line (or just use the desktop GUI above):
+
+```bash
+python qqmusic.py
+```
+
+Then follow the prompts:
+
+```
+请输入歌名 / 歌手 / 专辑关键词（回车或 q 退出）: 晴天
+
+「晴天」第 1 页：
+#     歌名                  歌手         专辑               时长  大小    备注
+1     晴天                  周杰伦       叶惠美             04:29 4.1MB   VIP
+5     晴天 (女声独唱版)     梅菜扣肉肉   晴天 (独唱版)      04:28 4.1MB
+...
+
+输入序号下载（如 1 / 1,3-5 / all）  n=下一页  b=上一页  回车=新搜索  q=退出: 5
+```
+
+The tool's own output is in Chinese. The columns are number, song, artist, album, duration, size and notes (`VIP` marks songs that need a logged-in VIP account).
+
+| At the number prompt, type | Effect |
+| --- | --- |
+| `5` | Download #5 |
+| `1,3-5` | Download #1, 3, 4 and 5 (commas, spaces or `、` all work as separators) |
+| `all` | Download everything on the current page |
+| `n` / `b` | Next / previous page |
+| Just press Enter | Search for something else |
+| `q` | Quit |
+
+## Command line
+
+```bash
+python qqmusic.py [keyword] [options]
+```
+
+| Option | Description |
+| --- | --- |
+| `keyword` | Search keyword; separate several words with spaces. Leave it out for interactive mode |
+| `-n, --numbers` | Download these numbers right away (e.g. `1`, `1,3-5`, `all`) without asking |
+| `-f, --first` | Same as `-n 1`: download the first result |
+| `-p, --page` | Page of search results, default `1`. With `-s`, this is the page number after VIP songs are filtered out |
+| `-q, --quality` | Audio quality: `auto` (default) / `128` / `320` / `flac` |
+| `-o, --output` | Output folder, default `./downloads` |
+| `-l, --lyrics` | Also save the lyrics |
+| `-c, --cover` | Write the cover into the audio file (MP3 / FLAC) |
+| `-a, --album` | Search for and download whole albums |
+| `-s, --skip-vip` | Skip VIP songs: hide them from the results (extra pages are fetched to fill the list back up to 20) and skip them when downloading albums |
+| `--cookie` / `--cookie-file` | Login Cookie, see below |
+
+Examples:
+
+```bash
+python qqmusic.py 晴天                     # search, then pick numbers by hand
+python qqmusic.py 晴天 -f                  # download the first result
+python qqmusic.py 晴天 -n 1,3-5            # download results 1, 3, 4 and 5
+python qqmusic.py 晴天 -f -s               # skip VIP songs, download the first one that works
+python qqmusic.py 晴天 -l -c               # save lyrics and embed the cover
+python qqmusic.py 晴天 -q 320 -o D:\Music  # choose quality and output folder
+```
+
+Exit codes: `0` everything succeeded, `1` some download failed, `2` invalid arguments (such as a bad number). Handy for batch scripts.
+
+## Downloading whole albums
+
+Either way works:
+
+```bash
+python qqmusic.py -a 叶惠美            # search albums with -a
+python qqmusic.py 专辑 叶惠美           # or prefix the keyword with 专辑 ("album")
+```
+
+In interactive mode you can use the `专辑 ` prefix as well. After using `-a`, add the `歌曲 ` ("song") prefix to search for songs again.
+
+```bash
+python qqmusic.py -a 叶惠美 -f          # download the first album found
+python qqmusic.py -a 周杰伦 -p 2        # page 2 of 周杰伦's albums
+```
+
+Once you've chosen an album, its track list is shown first (`VIP` marks tracks that need a logged-in account). Each track is then downloaded into a subfolder named "artist - album", with files named by track number. With `-c` every track gets the cover embedded, plus its track number ("n of m").
+
+```
+downloads/
+└── 周杰伦 - 叶惠美/
+    ├── 01. 周杰伦 - 以父之名.mp3
+    ├── 01. 周杰伦 - 以父之名.lrc
+    ├── 02. 周杰伦 - 懦夫.mp3
+    └── ...
+```
+
+## Lyrics and cover art
+
+Just add `-l` / `-c`. The two are independent of each other and work for single songs and albums alike.
+
+| Content | Description |
+| --- | --- |
+| `artist - song.lrc` | `-l`: time-synced lyrics that players can load directly |
+| `artist - song.txt` | `-l`: when the API only provides plain lyrics without timestamps, saved as txt |
+| Cover | `-c`: written straight into the audio file so players display it; no separate image file is created |
+
+About what gets written into the file:
+
+- QQ Music's audio already carries the title and artist (and usually the album); these are **left as they are**. A missing album is filled in from what the tool looked up
+- When downloading an album, track numbers are added too, so players show the tracks in order
+- MP3 is written as ID3v2.3 (UTF-16 with BOM), so Chinese displays correctly on Windows and in every player; FLAC gets a standard PICTURE block
+- Tags are written to a temporary file first and then swapped in, so a failure part-way can't corrupt the downloaded audio
+- If the file already has a cover it's left alone: no re-downloading, no duplicate tags
+
+Lyrics are saved as UTF-8 with BOM, so Windows players won't garble the Chinese.
+
+## Audio quality
+
+| Value | Description |
+| --- | --- |
+| `auto` (default) | Prefers 320k MP3, silently falls back to 128k |
+| `128` / `320` | 128k / 320k MP3; falls back automatically (with a notice) when unavailable |
+| `flac` | Lossless FLAC — nearly always needs a VIP account; falls back to 320k, then 128k, with a notice |
+
+If the link for one quality turns out to be dead, the next one is tried automatically instead of failing.
+
+## Skipping VIP songs
+
+Without a VIP account, add `-s` (`--skip-vip`) and you won't have to hunt through songs you can't download:
+
+```bash
+python qqmusic.py -s                 # interactive mode: VIP songs are hidden
+python qqmusic.py 晴天 -f -s         # download the first one that can be downloaded
+python qqmusic.py -a 周杰伦 -s       # when downloading an album, skip the VIP tracks and get the rest
+```
+
+- **Searching**: VIP songs are hidden from the list, and the note under the list says how many were skipped on that page. Numbers refer to the filtered list.
+- **Every page is still filled to 20 songs**: when a page comes up short, the tool fetches several more pages in parallel to fill it (about 2 seconds for the hottest keywords in our tests). You never get a half-empty list, and it doesn't mistake this for "no more results" either. Numbers and paging (`n` / `b` / `-p`) all follow the filtered pages.
+- Pages already fetched are kept, so flipping back and forth doesn't request them again.
+- For popular artists the top results are mostly VIP, so with `-s` the list fills up with covers, live versions, demos and the like — in whatever order the API returns them.
+- **Downloading albums**: VIP tracks are skipped outright instead of being tried one by one and failing; the summary says "跳过 N 首 VIP" (N VIP tracks skipped). File names keep the album's original numbering, so skipped tracks leave gaps.
+- If the whole album is VIP, nothing is downloaded and you get an explanation.
+- Skipped tracks don't count as failures; the exit code is still `0`.
+- Album search results don't carry a VIP flag, so `-s` never filters albums out; it only skips VIP tracks when downloading.
+
+`-s` also applies when you're logged in to a VIP account (Cookie configured): whenever it's set, VIP songs are skipped.
+
+## VIP songs and the Cookie
+
+Without logging in you can only download songs that are **not** marked `VIP`. To download VIP songs you need your own VIP account:
+
+1. Log in to [y.qq.com](https://y.qq.com) in a browser
+2. Press `F12` to open the developer tools, switch to **Network**, and reload the page
+3. Open any request to `y.qq.com` / `u.y.qq.com`, find `Cookie:` under **Request Headers**, and copy the whole value
+4. Save it as `cookie.txt` next to the script (loaded automatically), or pass `--cookie-file path` / `--cookie "..."`
+
+At startup, `已加载登录 Cookie（uin=...）` ("login Cookie loaded") means it's working.
+
+> The Cookie is equivalent to your account's login credentials: don't give it to anyone or commit it to a repository. It expires; once it does, the tool automatically treats you as logged out and you simply copy a fresh one.
+
+## Where files go and how they're named
+
+| Content | Path |
+| --- | --- |
+| Single song | `downloads/artist - song.mp3` |
+| Album | `downloads/artist - album/01. artist - song.mp3` |
+
+- Characters that are illegal in file names (`\ / : * ? " < > |`) are replaced with their full-width equivalents
+- If the target file already exists it's skipped, so after an interruption just run it again
+- Downloads are written to a `.part` temporary file first and renamed once complete, so you never end up with half an audio file
+- If the connection drops mid-download, the part already downloaded is kept and the download resumes from there (up to 2 retries), so a brief network blip no longer costs you the whole file
+
+## FAQ
+
+**Double-clicking `qqmusic_gui.pyw` does nothing**
+Run `python qqmusic_gui.pyw` from a terminal to see the error. It's usually because `.pyw` isn't associated with Python (`pythonw.exe`); if it says tkinter is missing, see Requirements.
+
+**How do I add covers to files I downloaded earlier?**
+Run the same search again with `-c`. Existing audio files are skipped and only the cover is written; same for lyrics with `-l`.
+
+**拿不到下载地址：VIP 歌曲需要登录…… (No download URL: VIP songs require login…)**
+The song is marked `VIP` and you have no Cookie configured, or your Cookie has expired. See "VIP songs and the Cookie" above; add `-s` if you'd rather not see such songs at all.
+
+**拿不到下载地址：可能无版权或已下架 (No download URL: possibly unlicensed or taken down)**
+There's no audio available for this song on QQ Music any more; try another version.
+
+**A download failed: HTTP 403 / 下载中断 (interrupted)**
+Usually an expired link or an unstable network. An interrupted download resumes automatically from where it stopped and only fails after 3 attempts in a row; try a different network then — completed files are skipped. A 403 usually means the link expired; run it again to get a fresh one.
+
+**No results / the search API returns an error**
+Try another keyword. If every keyword fails, QQ Music has most likely changed its API and the script needs updating.
+
+## API endpoints (for maintainers)
+
+The tool relies on the following QQ Music web endpoints. They change often, so if something stops working one day, start here:
+
+| Purpose | Endpoint |
+| --- | --- |
+| Song search | `c.y.qq.com/soso/fcgi-bin/search_for_qq_cp` (at most 30 per page) |
+| Album search | `u.y.qq.com/cgi-bin/musicu.fcg` → `music.search.SearchCgiService` / `DoSearchForQQMusicLite`, `search_type=2` |
+| Album tracks | `c.y.qq.com/v8/fcg-bin/fcg_v8_album_info_cp.fcg?albummid=` |
+| Song details (media_mid) | `music.pf_song_detail_svr` / `get_song_detail_yqq` |
+| Play URLs | `vkey.GetVkeyServer` / `CgiGetVkey` |
+| Lyrics | `music.musichallSong.PlayLyricInfo` / `GetPlayLyricInfo` (`lyric` field, base64-decoded) |
+| Cover art | `y.gtimg.cn/music/photo_new/T002R800x800M000{albummid}.jpg` |
+
+## Disclaimer
+
+This tool is for study and research only. Do not use downloaded content commercially or redistribute it. Copyright of all audio, lyrics and images belongs to Tencent Music and the respective rights holders.
+
+## License
+
+The code is open source under the [MIT license](LICENSE). The license covers only this tool's code, not any audio, lyrics or images downloaded with it.

@@ -1,5 +1,7 @@
 # QQ音乐搜索下载小工具
 
+**简体中文** | [English](README.en.md)
+
 一个 Python 小工具：搜索歌曲或专辑，选个序号就能下载，可选保存歌词、把封面写进音频文件。带图形界面（`qqmusic_gui.pyw`）和命令行（`qqmusic.py`）两种用法，另有一个能直接装到手机上的安卓版。
 
 - **零依赖**：只用 Python 标准库，不用 `pip install` 任何东西
