@@ -583,7 +583,13 @@ def fmt_time(sec):
     return f"{sec // 60:02d}:{sec % 60:02d}"
 
 
+progress_callback = None      # 图形界面把它设成 (已下载字节, 总字节) 的回调，进度就交给它显示
+
+
 def show_progress(done, total, start):
+    if progress_callback:
+        progress_callback(done, total)
+        return
     if not sys.stdout.isatty():
         return
     elapsed = max(time.time() - start, 0.001)
