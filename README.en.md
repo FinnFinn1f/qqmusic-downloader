@@ -10,6 +10,7 @@ A small Python tool that searches QQ Music for songs or albums and downloads the
 - Quality selection, paging, skipping files you already have, and resuming interrupted downloads from where they stopped
 - **Desktop GUI**: double-click `qqmusic_gui.pyw` to open a window, no command line needed
 - **Android app**: one `.apk` to install on your phone; files land in the phone's `Download/qqmusic` folder — see [Android app](#android-app)
+- **Chinese / English UI**: the text follows your system language by default (Chinese on a Chinese system, English elsewhere); force one with `--lang zh` / `--lang en`
 
 > For personal study and sampling only — please support the artists. VIP songs require the login Cookie of your own account, and whether they can be downloaded depends on that account's privileges.
 
@@ -79,7 +80,7 @@ You need JDK 17 and the Android SDK (set the `ANDROID_HOME` environment variable
 
 ## Quick start
 
-On the command line (or just use the desktop GUI above):
+On the command line (or just use the desktop GUI above). The prompts follow your system language — this is what you get on an English system (it's Chinese on a Chinese system; to force one, add `--lang zh` or `--lang en`):
 
 ```bash
 python qqmusic.py
@@ -88,18 +89,18 @@ python qqmusic.py
 Then follow the prompts:
 
 ```
-请输入歌名 / 歌手 / 专辑关键词（回车或 q 退出）: 晴天
+Enter a song / artist / album keyword (Enter or q to quit): 晴天
 
-「晴天」第 1 页：
-#     歌名                  歌手         专辑               时长  大小    备注
+"晴天" - page 1:
+#     Song                  Artist       Album              Time  Size    Notes
 1     晴天                  周杰伦       叶惠美             04:29 4.1MB   VIP
-5     晴天 (女声独唱版)     梅菜扣肉肉   晴天 (独唱版)      04:28 4.1MB
+4     晴天 (女声独唱版)     梅菜扣肉肉   晴天 (独唱版)      04:28 4.1MB
 ...
 
-输入序号下载（如 1 / 1,3-5 / all）  n=下一页  b=上一页  回车=新搜索  q=退出: 5
+Numbers to download (e.g. 1 / 1,3-5 / all)  n=next page  b=previous page  Enter=new search  q=quit: 4
 ```
 
-The tool's own output is in Chinese. The columns are number, song, artist, album, duration, size and notes (`VIP` marks songs that need a logged-in VIP account).
+Song titles, artists and albums are shown exactly as QQ Music returns them, so they're mostly Chinese. `VIP` marks songs that need a logged-in VIP account.
 
 | At the number prompt, type | Effect |
 | --- | --- |
@@ -129,6 +130,7 @@ python qqmusic.py [keyword] [options]
 | `-a, --album` | Search for and download whole albums |
 | `-s, --skip-vip` | Skip VIP songs: hide them from the results (extra pages are fetched to fill the list back up to 20) and skip them when downloading albums |
 | `--cookie` / `--cookie-file` | Login Cookie, see below |
+| `--lang` | Interface language: `auto` (default, follows the system) / `zh` Chinese / `en` English |
 
 Examples:
 
@@ -149,10 +151,10 @@ Either way works:
 
 ```bash
 python qqmusic.py -a 叶惠美            # search albums with -a
-python qqmusic.py 专辑 叶惠美           # or prefix the keyword with 专辑 ("album")
+python qqmusic.py album 叶惠美          # or prefix the keyword with "album " (专辑 also works)
 ```
 
-In interactive mode you can use the `专辑 ` prefix as well. After using `-a`, add the `歌曲 ` ("song") prefix to search for songs again.
+In interactive mode you can use the `album ` prefix as well. After using `-a`, add the `song ` (or `歌曲 `) prefix to search for songs again.
 
 ```bash
 python qqmusic.py -a 叶惠美 -f          # download the first album found
@@ -214,7 +216,7 @@ python qqmusic.py -a 周杰伦 -s       # when downloading an album, skip the VI
 - **Every page is still filled to 20 songs**: when a page comes up short, the tool fetches several more pages in parallel to fill it (about 2 seconds for the hottest keywords in our tests). You never get a half-empty list, and it doesn't mistake this for "no more results" either. Numbers and paging (`n` / `b` / `-p`) all follow the filtered pages.
 - Pages already fetched are kept, so flipping back and forth doesn't request them again.
 - For popular artists the top results are mostly VIP, so with `-s` the list fills up with covers, live versions, demos and the like — in whatever order the API returns them.
-- **Downloading albums**: VIP tracks are skipped outright instead of being tried one by one and failing; the summary says "跳过 N 首 VIP" (N VIP tracks skipped). File names keep the album's original numbering, so skipped tracks leave gaps.
+- **Downloading albums**: VIP tracks are skipped outright instead of being tried one by one and failing; the summary ends with ", N VIP skipped" (`跳过 N 首 VIP` in Chinese). File names keep the album's original numbering, so skipped tracks leave gaps.
 - If the whole album is VIP, nothing is downloaded and you get an explanation.
 - Skipped tracks don't count as failures; the exit code is still `0`.
 - Album search results don't carry a VIP flag, so `-s` never filters albums out; it only skips VIP tracks when downloading.
@@ -230,7 +232,7 @@ Without logging in you can only download songs that are **not** marked `VIP`. To
 3. Open any request to `y.qq.com` / `u.y.qq.com`, find `Cookie:` under **Request Headers**, and copy the whole value
 4. Save it as `cookie.txt` next to the script (loaded automatically), or pass `--cookie-file path` / `--cookie "..."`
 
-At startup, `已加载登录 Cookie（uin=...）` ("login Cookie loaded") means it's working.
+At startup, `Login Cookie loaded (uin=...)` (in Chinese: `已加载登录 Cookie（uin=...）`) means it's working.
 
 > The Cookie is equivalent to your account's login credentials: don't give it to anyone or commit it to a repository. It expires; once it does, the tool automatically treats you as logged out and you simply copy a fresh one.
 
@@ -254,13 +256,13 @@ Run `python qqmusic_gui.pyw` from a terminal to see the error. It's usually beca
 **How do I add covers to files I downloaded earlier?**
 Run the same search again with `-c`. Existing audio files are skipped and only the cover is written; same for lyrics with `-l`.
 
-**拿不到下载地址：VIP 歌曲需要登录…… (No download URL: VIP songs require login…)**
+**No download URL: VIP songs need the Cookie of a logged-in VIP account** (`拿不到下载地址：VIP 歌曲需要登录……` on a Chinese system)
 The song is marked `VIP` and you have no Cookie configured, or your Cookie has expired. See "VIP songs and the Cookie" above; add `-s` if you'd rather not see such songs at all.
 
-**拿不到下载地址：可能无版权或已下架 (No download URL: possibly unlicensed or taken down)**
+**No download URL: possibly unlicensed or taken down** (`拿不到下载地址：可能无版权或已下架`)
 There's no audio available for this song on QQ Music any more; try another version.
 
-**A download failed: HTTP 403 / 下载中断 (interrupted)**
+**Download failed: HTTP 403 … / Download interrupted** (`下载失败` / `下载中断`)
 Usually an expired link or an unstable network. An interrupted download resumes automatically from where it stopped and only fails after 3 attempts in a row; try a different network then — completed files are skipped. A 403 usually means the link expired; run it again to get a fresh one.
 
 **No results / the search API returns an error**

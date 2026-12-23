@@ -25,6 +25,7 @@ import argparse
 import base64
 import http.client
 import json
+import locale
 import os
 import random
 import re
@@ -61,9 +62,56 @@ QUALITIES = {
 }
 LRC_TIMESTAMP = re.compile(r"\[\d{1,2}:\d{2}(?:[.:]\d{1,3})?\]")
 
+# ---------------------------------------------------------------- 界面语言
+
+LANG = "auto"         # "auto" 跟随系统，或者 "zh" / "en"：图形界面和安卓版用 set_language() 切换，命令行用 --lang
+_system_lang = None
+
+
+def system_language():
+    """系统的界面语言：中文返回 "zh"，其余返回 "en"；判断不出来时按中文处理。只判断一次，之后用缓存。"""
+    global _system_lang
+    if _system_lang is None:
+        name = ""
+        try:
+            if sys.platform == "win32":
+                import ctypes
+                name = "zh" if ctypes.windll.kernel32.GetUserDefaultUILanguage() & 0x3FF == 0x04 else "en"
+            else:
+                name = (next((os.environ[key] for key in ("LC_ALL", "LC_MESSAGES", "LANG") if os.environ.get(key)), "")
+                        or locale.getlocale()[0] or "")
+        except Exception:
+            name = ""
+        _system_lang = "en" if name and not name.lower().startswith("zh") else "zh"
+    return _system_lang
+
+
+def set_language(lang):
+    """切换界面语言："auto" 跟随系统，"zh" 中文，其余一律英文。"""
+    global LANG
+    LANG = "auto" if not lang or lang == "auto" else ("zh" if str(lang).lower().startswith("zh") else "en")
+
+
+def language():
+    """当前生效的语言："zh" 或 "en"。"""
+    return system_language() if LANG == "auto" else LANG
+
+
+def t(zh, en):
+    """界面文案：按当前语言返回中文或英文。"""
+    return zh if language() == "zh" else en
+
 
 class ApiError(Exception):
-    """接口返回业务错误，或网络层出错。"""
+    """接口返回业务错误，或网络层出错。
+
+    kind 是出错类别，给程序判断用（安卓版靠它生成提示，不用去匹配文字）：
+    "network" 网络不通或中途断开、"http" 服务器返回错误状态码、"cdn" 下载链接失效、"api" 接口报错；没有就是空串。
+    """
+
+    def __init__(self, message="", kind=""):
+        super().__init__(message)
+        self.kind = kind
 
 
 # ---------------------------------------------------------------- 数据结构
@@ -166,10 +214,10 @@ def _request(url, data=None, headers=None, timeout=15):
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return resp.read()
         except urllib.error.HTTPError as e:
-            raise ApiError(f"HTTP {e.code} {e.reason}") from None
+            raise ApiError(f"HTTP {e.code} {e.reason}", "http") from None
         except OSError as e:    # URLError / 超时 / 连接失败都属于 OSError
             if attempt == 2:
-                raise ApiError(f"网络错误: {e}") from None
+                raise ApiError(t(f"网络错误: {e}", f"Network error: {e}"), "network") from None
             time.sleep(1)
 
 
@@ -178,7 +226,8 @@ def _json(url, data=None, headers=None):
     try:
         return json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
-        raise ApiError("接口返回了无法解析的内容（可能触发了风控）") from None
+        raise ApiError(t("接口返回了无法解析的内容（可能触发了风控）",
+                         "The API returned something unreadable (possibly rate-limited)"), "api") from None
 
 
 class QQMusic:
@@ -205,7 +254,7 @@ class QQMusic:
         result = resp.get("req_0") or {}
         code = result.get("code", resp.get("code"))
         if code not in (0, None):
-            raise ApiError(f"接口返回错误 (code={code})")
+            raise ApiError(t(f"接口返回错误 (code={code})", f"API error (code={code})"), "api")
         return result.get("data") or {}
 
     # ---- 搜索 ----
@@ -221,7 +270,7 @@ class QQMusic:
         url = SEARCH_URL + "?" + urllib.parse.urlencode(query, quote_via=urllib.parse.quote)
         resp = _json(url, headers=self._headers())
         if resp.get("code") not in (0, None):
-            raise ApiError(f"搜索接口返回错误 (code={resp.get('code')})")
+            raise ApiError(t(f"搜索接口返回错误 (code={resp.get('code')})", f"Search API error (code={resp.get('code')})"), "api")
         items = ((resp.get("data") or {}).get("song") or {}).get("list") or []
         if not items and page == 1:       # 主接口没结果时退回到联想接口
             items = self._suggest(keyword)
@@ -257,7 +306,8 @@ class QQMusic:
             })
             resp = _json(ALBUM_INFO_URL + "?" + query, headers=self._headers())
             if resp.get("code") not in (0, None):
-                raise ApiError(f"专辑接口返回错误 (code={resp.get('code')})")
+                raise ApiError(t(f"专辑接口返回错误 (code={resp.get('code')})",
+                                 f"Album API error (code={resp.get('code')})"), "api")
             data = resp.get("data") or {}
             # 翻页时如果服务端没理会 song_begin（回显的偏移和请求的不一致），宁缺毋滥也不要重复曲目
             if offset and data.get("song_begin", offset) != offset:
@@ -348,13 +398,14 @@ def fetch(url, dest, progress=True, retries=2):
             try:
                 resp = urllib.request.urlopen(req, timeout=30)
             except urllib.error.HTTPError as e:
-                raise ApiError(f"HTTP {e.code} {e.reason}") from None
+                raise ApiError(f"HTTP {e.code} {e.reason}", "http") from None
             except OSError as e:
-                raise ApiError(f"网络错误: {e}") from None
+                raise ApiError(t(f"网络错误: {e}", f"Network error: {e}"), "network") from None
             with resp:
                 ctype = resp.headers.get("Content-Type", "").lower()
                 if "html" in ctype or "json" in ctype:
-                    raise ApiError("CDN 返回了错误页面（链接可能已失效）")
+                    raise ApiError(t("CDN 返回了错误页面（链接可能已失效）",
+                                     "The CDN returned an error page (the link may have expired)"), "cdn")
                 # 不支持续传的服务器会忽略 Range、回 200 和完整内容，那就从头下
                 resume = bool(done) and resp.status == 206
                 length = int(resp.headers.get("Content-Length") or 0)
@@ -372,16 +423,17 @@ def fetch(url, dest, progress=True, retries=2):
                             if progress:
                                 show_progress(done, total, start)
                 except (OSError, http.client.HTTPException) as e:
-                    error = f"下载中断: {e}"
+                    error = t(f"下载中断: {e}", f"Download interrupted: {e}")
                 else:
                     if not total or done >= total:
                         break               # 下完了
-                    error = f"下载不完整 ({done}/{total} 字节)"
+                    error = t(f"下载不完整 ({done}/{total} 字节)", f"Incomplete download ({done}/{total} bytes)")
                 if attempt == retries:
-                    raise ApiError(error) from None
-                print(f"  ! {error}，接着下（第 {attempt + 1}/{retries} 次重试）")
+                    raise ApiError(error, "network") from None
+                print(t(f"  ! {error}，接着下（第 {attempt + 1}/{retries} 次重试）",
+                        f"  ! {error} - resuming (retry {attempt + 1} of {retries})"))
         if not done:
-            raise ApiError("下载内容为空")
+            raise ApiError(t("下载内容为空", "The download was empty"), "empty")
         os.replace(part, dest)
         return done
     finally:
@@ -467,7 +519,7 @@ def _tag_mp3(path, image, mime, title, artist, album, track):
     frames.append(_id3_frame("APIC", b"\x01" + mime.encode("ascii") + b"\x00\x03" + b"\xff\xfe\x00\x00" + image))
     body = b"".join(frame for frame in frames if frame)
     if len(body) >= 1 << 28:
-        raise ApiError("封面太大，写不进标签")
+        raise ApiError(t("封面太大，写不进标签", "Cover image too large to fit in the tag"))
     _rewrite(path, b"ID3\x03\x00\x00" + bytes((len(body) >> s) & 0x7F for s in (21, 14, 7, 0)) + body, total)
 
 
@@ -493,7 +545,7 @@ def _tag_flac(path, image, mime, title, artist, album, track):
     """FLAC：重写 VORBIS_COMMENT（歌曲信息）和 PICTURE（封面）两个块，其余块原样保留。"""
     offset, blocks = _read_flac_blocks(path)
     if not blocks or blocks[0][0] != 0:
-        raise ApiError("FLAC 文件结构异常")
+        raise ApiError(t("FLAC 文件结构异常", "Unrecognized FLAC file structure"))
     comments = {"TITLE": title, "ARTIST": artist, "ALBUM": album}
     if track:
         comments["TRACKNUMBER"], comments["TOTALTRACKS"] = str(track[0]), str(track[1])
@@ -519,7 +571,7 @@ def tag_audio(path, image, mime, title, artist, album, track=None):
     elif magic[:3] == b"ID3" or (magic[0] == 0xFF and magic[1] & 0xE0 == 0xE0):
         _tag_mp3(path, image, mime, *info)
     else:
-        raise ApiError("不是 MP3 / FLAC，无法写入封面")
+        raise ApiError(t("不是 MP3 / FLAC，无法写入封面", "Not an MP3 / FLAC file, so the cover can\'t be written"))
 
 
 def has_embedded_cover(path):
@@ -558,17 +610,18 @@ def embed_cover(song, path, track=None):
     """把封面写进已下载的音频文件（-c 选项）。"""
     image = load_cover(song)
     if not image:
-        print("  - 没有封面信息" if not song.album_mid else "  × 封面下载失败，未写入文件")
+        print(t("  - 没有封面信息", "  - No cover available") if not song.album_mid
+              else t("  × 封面下载失败，未写入文件", "  × Cover download failed - nothing was written"))
         return
     try:
         if has_embedded_cover(path):
-            print("  - 文件里已有封面，跳过")
+            print(t("  - 文件里已有封面，跳过", "  - File already has a cover, skipped"))
             return
         tag_audio(path, image, image_mime(image), song.name, "、".join(song.singers), song.album, track)
     except (ApiError, OSError) as e:
-        print(f"  × 写入封面失败: {e}")
+        print(t(f"  × 写入封面失败: {e}", f"  × Failed to write the cover: {e}"))
     else:
-        print(f"  √ 封面已写入文件（{human_size(len(image))}）")
+        print(t(f"  √ 封面已写入文件（{human_size(len(image))}）", f"  √ Cover embedded ({human_size(len(image))})"))
 
 
 # ---------------------------------------------------------------- 显示
@@ -621,7 +674,7 @@ def show_progress(done, total, start):
         bar = "█" * (pct * 20 // 100) + "░" * (20 - pct * 20 // 100)
         text = f"    {bar} {pct:3d}%  {human_size(done)}/{human_size(total)}  {speed}"
     else:
-        text = f"    已下载 {human_size(done)}  {speed}"
+        text = t(f"    已下载 {human_size(done)}  {speed}", f"    Downloaded {human_size(done)}  {speed}")
     sys.stdout.write("\r" + pad(text, 72))
     sys.stdout.flush()
 
@@ -636,14 +689,14 @@ def print_table(songs, quality):
     flex = table_width(fixed=25, min_flex=54, max_flex=86)
     w_name, w_singer, w_album = flex * 40 // 100, flex * 24 // 100, flex * 36 // 100
     print()
-    print(pad("#", 4) + "  " + pad("歌名", w_name) + pad("歌手", w_singer)
-          + pad("专辑", w_album) + pad("时长", 6) + pad("大小", 8) + "备注")
+    print(pad("#", 4) + "  " + pad(t("歌名", "Song"), w_name) + pad(t("歌手", "Artist"), w_singer)
+          + pad(t("专辑", "Album"), w_album) + pad(t("时长", "Time"), 6) + pad(t("大小", "Size"), 8) + t("备注", "Notes"))
     print("-" * (flex + 26))
     size_key = quality if quality in QUALITIES else "128"
     for i, s in enumerate(songs, 1):
         size = human_size(s.sizes.get(size_key)) if s.sizes.get(size_key) else "-"
         print(pad(str(i), 4) + "  " + pad(truncate(s.name, w_name - 1), w_name)
-              + pad(truncate("、".join(s.singers), w_singer - 1), w_singer)
+              + pad(truncate(t("、", ", ").join(s.singers), w_singer - 1), w_singer)
               + pad(truncate(s.album, w_album - 1), w_album)
               + pad(fmt_time(s.interval), 6) + pad(size, 8) + ("VIP" if s.vip else ""))
 
@@ -652,20 +705,29 @@ def print_album_table(albums):
     flex = table_width(fixed=18, min_flex=40, max_flex=100)
     w_name, w_singer = flex * 55 // 100, flex * 45 // 100
     print()
-    print(pad("#", 4) + "  " + pad("专辑", w_name) + pad("歌手", w_singer) + "发行")
+    print(pad("#", 4) + "  " + pad(t("专辑", "Album"), w_name) + pad(t("歌手", "Artist"), w_singer) + t("发行", "Released"))
     print("-" * (flex + 18))
     for i, a in enumerate(albums, 1):
         print(pad(str(i), 4) + "  " + pad(truncate(a.name, w_name - 1), w_name)
               + pad(truncate(a.singer, w_singer - 1), w_singer) + a.date)
 
 
-BANNER = """
-=====================================================
+def banner(output):
+    """交互模式开头的那几行说明。"""
+    bar = "=" * 53
+    return t(f"""
+{bar}
    QQ音乐 搜索下载小工具
    输入关键词 -> 选序号 -> 下载到 {output}
    搜整张专辑：关键词前加「专辑 」，如：专辑 叶惠美
    仅供个人学习试听使用，请支持正版
-====================================================="""
+{bar}""", f"""
+{bar}
+   QQ Music Downloader
+   Type a keyword -> pick numbers -> download to {output}
+   Whole albums: prefix the keyword with "album ", e.g. album 叶惠美
+   For personal study and sampling only - please support the artists
+{bar}""")
 
 
 # ---------------------------------------------------------------- 流程
@@ -706,7 +768,7 @@ def safe_filename(name, maxlen=120):
         name = "_" + name
     while name and disp_width(name) > maxlen:
         name = name[:-1]
-    return name.rstrip(". ") or "未命名"
+    return name.rstrip(". ") or t("未命名", "Untitled")
 
 
 def save_lyrics(api, song, dest_dir, stem):
@@ -714,27 +776,42 @@ def save_lyrics(api, song, dest_dir, stem):
     try:
         text = api.lyrics(song)
     except ApiError as e:
-        print(f"  × 歌词获取失败: {e}")
+        print(t(f"  × 歌词获取失败: {e}", f"  × Failed to get lyrics: {e}"))
         return
     if not text.strip():
-        print("  - 这首歌没有歌词")
+        print(t("  - 这首歌没有歌词", "  - This song has no lyrics"))
         return
     timed = bool(LRC_TIMESTAMP.search(text))
     path = os.path.join(dest_dir, stem + (".lrc" if timed else ".txt"))
     if os.path.exists(path):
-        print(f"  - 歌词已存在: {path}")
+        print(t(f"  - 歌词已存在: {path}", f"  - Lyrics already exist: {path}"))
         return
     try:
         with open(path, "w", encoding="utf-8-sig", newline="\n") as fh:
             fh.write(text.replace("\r\n", "\n"))
     except OSError as e:
-        print(f"  × 歌词保存失败: {e}")
+        print(t(f"  × 歌词保存失败: {e}", f"  × Failed to save lyrics: {e}"))
     else:
-        print(f"  √ 歌词 -> {path}" + ("" if timed else "（没有时间轴，存为纯文本）"))
+        print(t(f"  √ 歌词 -> {path}", f"  √ Lyrics -> {path}")
+              + ("" if timed else t("（没有时间轴，存为纯文本）", " (no timestamps, saved as plain text)")))
+
+
+class SongResult:
+    """download_song 的返回值：ok 为真表示下好了（或者文件本来就在）。
+
+    没下好时 reason 是原因代号："vip" 需要 VIP 账号、"unlicensed" 可能无版权或已下架、"url" 拿不到下载地址、
+    "mkdir" 建不了保存目录、"download" 文件没下下来；detail 是具体说明，kind 是出错类别（见 ApiError）。
+    """
+
+    def __init__(self, ok, reason="", detail="", kind=""):
+        self.ok, self.reason, self.detail, self.kind = ok, reason, detail, kind
+
+    def __bool__(self):
+        return self.ok
 
 
 def download_song(api, song, args, dest_dir=None, stem=None, track=None):
-    """下载一首歌（以及 -l / -c 要的歌词、封面），成功返回 True。
+    """下载一首歌（以及 -l / -c 要的歌词、封面），返回 SongResult，下好了为真。
 
     dest_dir / stem 可指定保存位置和文件名主干，track 为 (序号, 总数)；这三个在下载专辑时用。
     """
@@ -742,20 +819,24 @@ def download_song(api, song, args, dest_dir=None, stem=None, track=None):
     try:
         candidates, sips = api.play_urls(song, args.quality)
     except ApiError as e:
-        print(f"  × 获取下载地址失败: {e}")
-        return False
+        print(t(f"  × 获取下载地址失败: {e}", f"  × Failed to get the download URL: {e}"))
+        return SongResult(False, "url", str(e), e.kind)
     if not candidates:
-        reason = ("VIP 歌曲需要登录 VIP 账号的 Cookie（见 --help）" if song.vip else "可能无版权或已下架")
-        print(f"  × 拿不到下载地址：{reason}")
-        return False
+        reason = (t("VIP 歌曲需要登录 VIP 账号的 Cookie（见 --help）",
+                    "VIP songs need the Cookie of a logged-in VIP account (see --help)")
+                  if song.vip else t("可能无版权或已下架", "possibly unlicensed or taken down"))
+        print(t("  × 拿不到下载地址：", "  × No download URL: ") + reason)
+        return SongResult(False, "vip" if song.vip else "unlicensed")
     # auto 模式本来就允许降级，只在用户明确指定了音质时才提示
     if args.quality != "auto" and candidates[0][0] != args.quality:
-        print(f"  ! {QUALITIES[args.quality][2]} 音质不可用，已降级为 {QUALITIES[candidates[0][0]][2]}")
+        print(t(f"  ! {QUALITIES[args.quality][2]} 音质不可用，已降级为 {QUALITIES[candidates[0][0]][2]}",
+                f"  ! {QUALITIES[args.quality][2]} not available, downgraded to {QUALITIES[candidates[0][0]][2]}"))
     try:
         os.makedirs(dest_dir or args.output, exist_ok=True)
     except OSError as e:
-        print(f"  × 无法创建保存目录 {dest_dir or args.output}: {e}")
-        return False
+        print(t(f"  × 无法创建保存目录 {dest_dir or args.output}: {e}",
+                f"  × Can't create the folder {dest_dir or args.output}: {e}"))
+        return SongResult(False, "mkdir", str(e))
     dest_dir = dest_dir or args.output
     stem = safe_filename(stem or song.title)
     # 接口偶尔会给出 CDN 上并不存在的文件，所以某一档下载失败时继续试下一档
@@ -763,7 +844,7 @@ def download_song(api, song, args, dest_dir=None, stem=None, track=None):
     for quality, purl in candidates:
         dest = os.path.join(dest_dir, stem + QUALITIES[quality][1])
         if os.path.exists(dest):
-            print(f"  - 文件已存在，跳过: {dest}")
+            print(t(f"  - 文件已存在，跳过: {dest}", f"  - File already exists, skipped: {dest}"))
             break
         urls = [purl] if purl.startswith("http") else [urllib.parse.urljoin(sip, purl) for sip in sips]
         for url in urls:
@@ -774,59 +855,81 @@ def download_song(api, song, args, dest_dir=None, stem=None, track=None):
                 continue
             if sys.stdout.isatty():
                 print()
-            print(f"  √ 已保存 {human_size(size)} {QUALITIES[quality][2]} -> {dest}")
+            print(t(f"  √ 已保存 {human_size(size)} {QUALITIES[quality][2]} -> {dest}",
+                    f"  √ Saved {human_size(size)} {QUALITIES[quality][2]} -> {dest}"))
             break
         else:
             continue
         break
     else:
-        print(f"  × 下载失败: {last}")
-        return False
+        print(t(f"  × 下载失败: {last}", f"  × Download failed: {last}"))
+        return SongResult(False, "download", str(last), last.kind)
     if args.cover:
         embed_cover(song, dest, track)
     if args.lyrics:
         save_lyrics(api, song, dest_dir, stem)
-    return True
+    return SongResult(True)
+
+
+class AlbumResult:
+    """download_album 的返回值。
+
+    done / skipped 是下好的、按 -s 跳过的曲目数；failed 是没下下来的曲目，每项是 (歌曲, 原因代号, 说明, 出错类别)，
+    代号和类别见 SongResult；error 是整张专辑没能开始下载的原因 (代号, 说明)，例如曲目列表拿不到。
+    按真值判断时，没有任何失败才算真（命令行和图形界面只用到这一点）。
+    """
+
+    def __init__(self, done=0, failed=(), skipped=0, error=None):
+        self.done, self.failed, self.skipped, self.error = done, list(failed), skipped, error
+
+    def __bool__(self):
+        return not self.failed and self.error is None
 
 
 def download_album(api, album, args):
-    """把整张专辑下载到「歌手 - 专辑名」子文件夹，曲目按序号命名；没有失败的曲目返回 True。"""
-    print(f"\n→ 专辑：{album.title}" + (f"（{album.date}）" if album.date else ""))
+    """把整张专辑下载到「歌手 - 专辑名」子文件夹，曲目按序号命名；返回 AlbumResult。"""
+    print(t(f"\n→ 专辑：{album.title}", f"\n→ Album: {album.title}")
+          + (t(f"（{album.date}）", f" ({album.date})") if album.date else ""))
     try:
         tracks = api.album_tracks(album)
     except ApiError as e:
-        print(f"  × 获取专辑曲目失败: {e}")
-        return False
+        print(t(f"  × 获取专辑曲目失败: {e}", f"  × Failed to get the track list: {e}"))
+        return AlbumResult(error=("tracks", str(e)))
     if not tracks:
-        print("  × 这张专辑没有曲目")
-        return False
+        print(t("  × 这张专辑没有曲目", "  × This album has no tracks"))
+        return AlbumResult(error=("empty", ""))
     print_table(tracks, args.quality)
     # -s：VIP 曲目直接跳过，不去逐首请求。序号仍按专辑原顺序，所以文件名会留空号
-    skipped = [t for t in tracks if args.skip_vip and t.vip]
+    skipped = [track for track in tracks if args.skip_vip and track.vip]
     if skipped:
         if len(skipped) == len(tracks):
-            print(f"  这张专辑的 {len(tracks)} 首曲目都是 VIP，按 -s 的要求全部跳过，没有下载任何文件")
-            return True
-        print(f"  按 -s 的要求跳过 {len(skipped)} 首 VIP 曲目："
-              + "、".join(t.name for t in skipped[:8]) + (f" 等 {len(skipped)} 首" if len(skipped) > 8 else ""))
+            print(t(f"  这张专辑的 {len(tracks)} 首曲目都是 VIP，按 -s 的要求全部跳过，没有下载任何文件",
+                    f"  All {len(tracks)} tracks of this album are VIP, so per -s they were all skipped "
+                    "and nothing was downloaded"))
+            return AlbumResult(0, (), len(skipped))
+        print(t(f"  按 -s 的要求跳过 {len(skipped)} 首 VIP 曲目：", f"  Skipped {len(skipped)} VIP tracks per -s: ")
+              + t("、", ", ").join(track.name for track in skipped[:8])
+              + (t(f" 等 {len(skipped)} 首", f" ({len(skipped)} in total)") if len(skipped) > 8 else ""))
     folder = os.path.join(args.output, safe_filename(album.title))
     failed, done = [], 0
     for i, song in enumerate(tracks, 1):
         if args.skip_vip and song.vip:
             continue
-        ok = download_song(api, song, args, dest_dir=folder, stem=f"{i:02d}. {song.title}",
-                           track=(i, len(tracks)))
-        done += ok
-        if not ok:
-            failed.append(song)
+        result = download_song(api, song, args, dest_dir=folder, stem=f"{i:02d}. {song.title}",
+                               track=(i, len(tracks)))
+        done += bool(result)
+        if not result:
+            failed.append((song, result.reason, result.detail, result.kind))
         time.sleep(0.3)
-    print(f"\n  专辑完成：成功 {done} 首，失败 {len(failed)} 首"
-          + (f"，跳过 {len(skipped)} 首 VIP" if skipped else "") + f" -> {folder}")
+    print(t(f"\n  专辑完成：成功 {done} 首，失败 {len(failed)} 首",
+            f"\n  Album finished: {done} ok, {len(failed)} failed")
+          + (t(f"，跳过 {len(skipped)} 首 VIP", f", {len(skipped)} VIP skipped") if skipped else "") + f" -> {folder}")
     if failed:
-        print("  失败曲目：" + "、".join(t.title for t in failed))
-        if not api.key and any(t.vip for t in failed):
-            print("  提示：VIP 歌曲需要登录 VIP 账号的 Cookie（见 --help）")
-    return not failed
+        print(t("  失败曲目：", "  Failed tracks: ") + t("、", ", ").join(song.title for song, *_ in failed))
+        if not api.key and any(song.vip for song, *_ in failed):
+            print(t("  提示：VIP 歌曲需要登录 VIP 账号的 Cookie（见 --help）",
+                    "  Tip: VIP songs need the Cookie of a logged-in VIP account (see --help)"))
+    return AlbumResult(done, failed, len(skipped))
 
 
 def ask(prompt):
@@ -852,6 +955,7 @@ class Pager:
         self.next_api = 1      # 下一个要拉的接口页
         self.done = False      # 接口已经返回过空页，结果取完了
         self.vip_heavy = False # 这个关键词 VIP 很多，凑一页要往后查不少接口页
+        self.facts = {}      # 显示页码 -> (跳过的 VIP 数, 查了的接口页数, 结果是否取完, 条目数)，说明文字由它生成
 
     @property
     def finished(self):
@@ -880,7 +984,8 @@ class Pager:
                     # 第一页只拉一个接口页就够大多数关键词用；不够的话之后每次并发多拉几页
                     count = SCAN_WORKERS if fetched or self.vip_heavy else 1
                     if fetched:
-                        self._status(f"正在跳过 VIP 往后找：已查 {fetched} 页，找到 {len(items)} 首…")
+                        self._status(t(f"正在跳过 VIP 往后找：已查 {fetched} 页，找到 {len(items)} 首…",
+                                       f"Skipping VIP and looking further: {fetched} pages checked, {len(items)} found…"))
                     self.pending = self._pull(count)
                     fetched += count
                     continue               # 拉回来可能是空的（已经到底），交给循环条件判断
@@ -893,13 +998,23 @@ class Pager:
             self._status("")               # 中途出错或按 Ctrl+C 时也不要把状态行留在屏幕上
         self.hidden += hidden
         self.vip_heavy = fetched > 1
+        self.facts[number] = (hidden, fetched, self.done, len(items))
+        self.pages[number] = (items, self.note_text(number))
+
+    def note_text(self, number):
+        """第 number 个显示页下面那行说明，没有就返回 None。数字留在 self.facts 里，所以切换语言后能重新生成。"""
+        hidden, fetched, done, shown = self.facts.get(number, (0, 0, True, PAGE_SIZE))
         note = None
         if hidden:
-            note = f"开了 -s：跳过 {hidden} 首 VIP" + (f"，往后多查了 {fetched - 1} 页" if fetched > 1 else "")
-        if len(items) < PAGE_SIZE:
-            end = "后面没有更多结果了" if self.done else f"已经查了 {fetched} 页，先显示找到的，按 n 继续"
-            note = f"{note}；{end}" if note else end
-        self.pages[number] = (items, note)
+            note = t(f"开了 -s：跳过 {hidden} 首 VIP", f"-s on: {hidden} VIP songs skipped")
+            if fetched > 1:
+                note += t(f"，往后多查了 {fetched - 1} 页", f"; {fetched - 1} extra pages fetched")
+        if shown < PAGE_SIZE:
+            end = (t("后面没有更多结果了", "No more results") if done
+                   else t(f"已经查了 {fetched} 页，先显示找到的，按 n 继续",
+                          f"{fetched} pages checked so far - press n to load more"))
+            note = note + t("；", "; ") + end if note else end
+        return note
 
     def _pull(self, count):
         """拉接下来的 count 个接口页并按顺序拼成一个列表（count 大于 1 时并发）；遇到空页就说明结果取完了。"""
@@ -927,20 +1042,21 @@ class Pager:
 
 def show_results(items, kind, text, page, quality, note=None):
     """打印「关键词 第 N 页」和对应的列表（歌曲或专辑）；note 是列表下面的一行说明。"""
-    print(f"\n「{text}」第 {page} 页：")
+    print(t(f"\n「{text}」第 {page} 页：", f'\n"{text}" - page {page}:'))
     if kind == "album":
         print_album_table(items)
     else:
         print_table(items, quality)
     if note:
-        print(f"（{note}）")
+        print(t(f"（{note}）", f"({note})"))
 
 
 def nothing_found(pager, text):
     """第一页就没有可显示的结果时的提示。"""
     if pager.skip and pager.hidden:
-        return f"没有搜到「{text}」里非 VIP 的歌曲（已按 -s 隐藏 {pager.hidden} 首 VIP）"
-    return f"没有搜到「{text}」"
+        return t(f"没有搜到「{text}」里非 VIP 的歌曲（已按 -s 隐藏 {pager.hidden} 首 VIP）",
+                 f'No non-VIP songs found for "{text}" ({pager.hidden} VIP songs hidden by -s)')
+    return t(f"没有搜到「{text}」", f'Nothing found for "{text}"')
 
 
 def run_direct(api, args, keyword):
@@ -951,15 +1067,16 @@ def run_direct(api, args, keyword):
     try:
         items, note = pager.page(page)
     except ApiError as e:
-        print(f"搜索失败: {e}")
+        print(t(f"搜索失败: {e}", f"Search failed: {e}"))
         return 1
     if not items:
-        print(nothing_found(pager, text) if page == 1 else f"「{text}」没有第 {page} 页")
+        print(nothing_found(pager, text) if page == 1 else t(f"「{text}」没有第 {page} 页", f'"{text}" has no page {page}'))
         return 1
     show_results(items, kind, text, page, args.quality, note)
     nums = parse_selection(selection, len(items))
     if not nums:
-        print(f"\n序号无效: {selection}（可写 1、1,3、3-6 或 all）")
+        print(t(f"\n序号无效: {selection}（可写 1、1,3、3-6 或 all）",
+                f'\nInvalid selection: {selection} (use 1, 1,3, 3-6 or all)'))
         return 2
     results = []
     for i in nums:
@@ -968,20 +1085,22 @@ def run_direct(api, args, keyword):
         else:
             results.append(download_song(api, items[i - 1], args))
         time.sleep(0.3)
-    ok = sum(results)
+    ok = sum(map(bool, results))
     if kind == "album":
-        print(f"\n完成：共 {len(results)} 张专辑，其中 {len(results) - ok} 张有曲目未能下载")
+        print(t(f"\n完成：共 {len(results)} 张专辑，其中 {len(results) - ok} 张有曲目未能下载",
+                f"\nDone: {len(results)} album(s), {len(results) - ok} with tracks that failed to download"))
     else:
-        print(f"\n完成：成功 {ok} 首，失败 {len(results) - ok} 首")
+        print(t(f"\n完成：成功 {ok} 首，失败 {len(results) - ok} 首", f"\nDone: {ok} succeeded, {len(results) - ok} failed"))
     return 0 if ok == len(results) else 1
 
 
 def run_interactive(api, args, keyword=None):
     """交互模式：关键词 -> 翻页 / 选序号 -> 下载，循环直到退出。"""
-    print(BANNER.format(output=os.path.abspath(args.output)))
+    print(banner(os.path.abspath(args.output)))
     while True:
         if keyword is None:
-            keyword = ask("\n请输入歌名 / 歌手 / 专辑关键词（回车或 q 退出）: ")
+            keyword = ask(t("\n请输入歌名 / 歌手 / 专辑关键词（回车或 q 退出）: ",
+                           "\nEnter a song / artist / album keyword (Enter or q to quit): "))
             if not keyword or keyword.lower() in ("q", "quit", "exit"):
                 return 0
         kind, text = parse_query(keyword, args.album)
@@ -990,20 +1109,22 @@ def run_interactive(api, args, keyword=None):
             try:
                 items, note = pager.page(page)
             except ApiError as e:
-                print(f"搜索失败: {e}")
+                print(t(f"搜索失败: {e}", f"Search failed: {e}"))
                 if page == 1:
                     break
                 page -= 1          # 退回已经取到过的上一页，不用从头再搜
                 continue
             if not items:
                 if page > 1:
-                    print("没有更多结果了")
+                    print(t("没有更多结果了", "No more results"))
                     page -= 1
                     continue
                 print(nothing_found(pager, text))
                 break
             show_results(items, kind, text, page, args.quality, note)
-            sel = ask("输入序号下载（如 1 / 1,3-5 / all）  n=下一页  b=上一页  回车=新搜索  q=退出: ")
+            sel = ask(t("输入序号下载（如 1 / 1,3-5 / all）  n=下一页  b=上一页  回车=新搜索  q=退出: ",
+                        "Numbers to download (e.g. 1 / 1,3-5 / all)  n=next page  b=previous page  "
+                        "Enter=new search  q=quit: "))
             if sel is None:
                 return 0
             cmd = sel.lower()
@@ -1019,7 +1140,7 @@ def run_interactive(api, args, keyword=None):
                 continue
             nums = parse_selection(sel, len(items))
             if not nums:
-                print("  看不懂这个输入，请输入序号")
+                print(t("  看不懂这个输入，请输入序号", "  Can\'t read that - please enter numbers"))
                 continue
             for i in nums:
                 if kind == "album":
@@ -1030,31 +1151,58 @@ def run_interactive(api, args, keyword=None):
         keyword = None
 
 
-def build_parser():
+def argv_language(argv):
+    """命令行里写了 --lang 就返回它的值，没写返回 None。建参数解析器之前要先知道语言，帮助信息才用对的语言。"""
+    for i, arg in enumerate(argv):
+        if arg == "--lang" and i + 1 < len(argv):
+            return argv[i + 1]
+        if arg.startswith("--lang="):
+            return arg[len("--lang="):]
+    return None
+
+
+def build_parser(argv=None):
+    chosen = argv_language(sys.argv[1:] if argv is None else argv)
+    if chosen is not None:
+        set_language(chosen)
     parser = argparse.ArgumentParser(
-        description="QQ音乐搜索下载小工具",
+        description=t("QQ音乐搜索下载小工具", "QQ Music Downloader"),
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="Cookie 说明（下载 VIP 歌曲需要 VIP 账号）:\n"
-               "  浏览器登录 y.qq.com -> F12 -> Network -> 任一请求的 Request Headers 里\n"
-               "  复制整行 Cookie，存成脚本同目录下的 cookie.txt（自动读取），\n"
-               "  或用 --cookie-file 指定文件 / --cookie 直接传入。",
+        epilog=t("Cookie 说明（下载 VIP 歌曲需要 VIP 账号）:\n"
+                 "  浏览器登录 y.qq.com -> F12 -> Network -> 任一请求的 Request Headers 里\n"
+                 "  复制整行 Cookie，存成脚本同目录下的 cookie.txt（自动读取），\n"
+                 "  或用 --cookie-file 指定文件 / --cookie 直接传入。",
+                 "Cookie (needed for VIP songs, with a VIP account):\n"
+                 "  Log in to y.qq.com -> F12 -> Network -> open any request and find Cookie under\n"
+                 "  Request Headers. Copy the whole line and save it as cookie.txt next to this\n"
+                 "  script (loaded automatically), or pass --cookie-file / --cookie."),
     )
-    parser.add_argument("keyword", nargs="*", help="搜索关键词；不填则进入交互模式")
-    parser.add_argument("-n", "--numbers", help="直接下载的序号，如 1,3-5 或 all；不填则搜索后手动选择")
-    parser.add_argument("-f", "--first", action="store_true", help="等价于 -n 1")
+    parser.add_argument("keyword", nargs="*", help=t("搜索关键词；不填则进入交互模式", "Search keyword; leave it out for interactive mode"))
+    parser.add_argument("-n", "--numbers", help=t("直接下载的序号，如 1,3-5 或 all；不填则搜索后手动选择",
+                                                  "Numbers to download right away, e.g. 1,3-5 or all; leave it out to pick after searching"))
+    parser.add_argument("-f", "--first", action="store_true", help=t("等价于 -n 1", "Same as -n 1"))
     parser.add_argument("-p", "--page", type=int, default=1,
-                        help="搜索结果的页码，默认 1（开了 -s 时指过滤掉 VIP 之后的页码）")
+                        help=t("搜索结果的页码，默认 1（开了 -s 时指过滤掉 VIP 之后的页码）",
+                               "Page of search results, default 1 (with -s: the page number after VIP songs are filtered out)"))
     parser.add_argument("-q", "--quality", choices=["auto", "128", "320", "flac"], default="auto",
-                        help="音质：auto（默认，优先 320k，拿不到降到 128k）/ 128 / 320 / flac")
-    parser.add_argument("-o", "--output", default="downloads", help="保存目录，默认 ./downloads")
-    parser.add_argument("-l", "--lyrics", action="store_true", help="同时保存歌词（.lrc）")
-    parser.add_argument("-c", "--cover", action="store_true", help="把封面写进音频文件（MP3 / FLAC）")
+                        help=t("音质：auto（默认，优先 320k，拿不到降到 128k）/ 128 / 320 / flac",
+                               "Audio quality: auto (default; prefers 320k, falls back to 128k) / 128 / 320 / flac"))
+    parser.add_argument("-o", "--output", default="downloads", help=t("保存目录，默认 ./downloads", "Output folder, default ./downloads"))
+    parser.add_argument("-l", "--lyrics", action="store_true", help=t("同时保存歌词（.lrc）", "Also save the lyrics (.lrc)"))
+    parser.add_argument("-c", "--cover", action="store_true", help=t("把封面写进音频文件（MP3 / FLAC）", "Embed the cover in the audio file (MP3 / FLAC)"))
     parser.add_argument("-a", "--album", action="store_true",
-                        help="搜索并下载整张专辑（也可以在关键词前加「专辑 」）")
+                        help=t("搜索并下载整张专辑（也可以在关键词前加「专辑 」）",
+                               'Search for and download whole albums (or prefix the keyword with "album ")'))
     parser.add_argument("-s", "--skip-vip", action="store_true",
-                        help="无视 VIP 歌曲：搜索结果里不显示（会自动往后多查几页，凑满 20 首），下载专辑时直接跳过")
-    parser.add_argument("--cookie", help="登录 Cookie 字符串")
-    parser.add_argument("--cookie-file", help="保存 Cookie 的文本文件，默认读取脚本目录下的 cookie.txt")
+                        help=t("无视 VIP 歌曲：搜索结果里不显示（会自动往后多查几页，凑满 20 首），下载专辑时直接跳过",
+                               "Skip VIP songs: hide them from the results (extra pages are fetched to fill the list "
+                               "back up to 20) and skip them when downloading albums"))
+    parser.add_argument("--cookie", help=t("登录 Cookie 字符串", "Login Cookie string"))
+    parser.add_argument("--cookie-file", help=t("保存 Cookie 的文本文件，默认读取脚本目录下的 cookie.txt",
+                                                "Text file with the login Cookie; defaults to cookie.txt next to this script"))
+    parser.add_argument("--lang", choices=("auto", "zh", "en"), default="auto",
+                        help=t("界面语言：auto 跟随系统（默认）/ zh 中文 / en 英文",
+                               "Interface language: auto follows the system (default) / zh Chinese / en English"))
     return parser
 
 
@@ -1063,15 +1211,19 @@ def main(argv=None):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
     args = build_parser().parse_args(argv)
+    set_language(args.lang)
     try:
         api = QQMusic(load_cookie(args))
     except OSError as e:
-        print(f"读取 Cookie 文件失败: {e}")
+        print(t(f"读取 Cookie 文件失败: {e}", f"Failed to read the Cookie file: {e}"))
         return 2
     if api.key:
-        print(f"已加载登录 Cookie（uin={api.uin}），可下载该账号有权限的歌曲")
+        print(t(f"已加载登录 Cookie（uin={api.uin}），可下载该账号有权限的歌曲",
+                f"Login Cookie loaded (uin={api.uin}): songs this account can play can be downloaded"))
     if args.skip_vip:
-        print("已开启 -s：搜索结果不显示 VIP 歌曲（自动往后多查几页，凑满 20 首），下载专辑时跳过 VIP 曲目")
+        print(t("已开启 -s：搜索结果不显示 VIP 歌曲（自动往后多查几页，凑满 20 首），下载专辑时跳过 VIP 曲目",
+                "-s is on: VIP songs are hidden from the results (extra pages are fetched to fill each page to 20) "
+                "and skipped when downloading albums"))
     try:
         if args.keyword:
             keyword = " ".join(args.keyword)
@@ -1080,7 +1232,7 @@ def main(argv=None):
             return run_direct(api, args, keyword)
         return run_interactive(api, args)
     except KeyboardInterrupt:
-        print("\n已取消")
+        print(t("\n已取消", "\nCancelled"))
         return 130
 
 
@@ -1092,5 +1244,5 @@ if __name__ == "__main__":
         import traceback
         traceback.print_exc()
         if sys.stdin.isatty():
-            ask("\n程序出错了，按回车键退出...")
+            ask(t("\n程序出错了，按回车键退出...", "\nSomething went wrong - press Enter to exit..."))
         sys.exit(1)
