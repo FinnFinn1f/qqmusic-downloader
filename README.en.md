@@ -24,8 +24,6 @@ The GUI uses Python's built-in tkinter. The official Windows / macOS installers 
 
 Don't want to deal with the command line? Just double-click `qqmusic_gui.pyw` (on Windows this opens no console window; `python qqmusic_gui.pyw` works too).
 
-![Desktop GUI](screenshot.png)
-
 - Type a keyword and press Enter to search, pick **歌曲** (Songs) or **专辑** (Albums), and page through results with **上一页 / 下一页** (Previous / Next)
 - **Double-click a row** to download it; or select several rows (hold `Ctrl` / `Shift`, `Ctrl+A` for all) and click **下载选中** (Download selected). **下载本页全部** (Download this page) is there too
 - The switches at the top map one-to-one onto the command-line options: skip VIP songs (`-s`), save lyrics (`-l`), embed cover art (`-c`), audio quality (`-q`), output folder (`-o`)
@@ -38,10 +36,6 @@ Keep `qqmusic_gui.pyw` in the same folder as `qqmusic.py`. You can pass command-
 ## Android app
 
 Rather skip the computer altogether? Install the Android app on your phone. Requires **Android 10 or newer**.
-
-| Search | Downloads | Settings |
-| --- | --- | --- |
-| ![Android app: search](screenshot-android-search.png) | ![Android app: downloads](screenshot-android-downloads.png) | ![Android app: settings](screenshot-android-settings.png) |
 
 The app's interface is in Chinese.
 

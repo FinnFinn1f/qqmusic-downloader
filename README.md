@@ -24,8 +24,6 @@ Python 3.8 或更高版本（Windows / macOS / Linux 均可）。Windows 上双�
 
 不想敲命令行，双击 `qqmusic_gui.pyw` 就行（Windows 上不会带出黑色控制台窗口；也可以运行 `python qqmusic_gui.pyw`）。
 
-![图形界面](screenshot.png)
-
 - 输入关键词回车搜索，选「歌曲」或「专辑」，用「上一页 / 下一页」翻页
 - **双击某一行**直接下载；或者选中多行（按住 `Ctrl` / `Shift`，`Ctrl+A` 全选）后点「下载选中」，也可以「下载本页全部」
 - 上面的开关和命令行选项一一对应：无视 VIP 歌曲（`-s`）、保存歌词（`-l`）、封面写进文件（`-c`）、音质（`-q`）、保存目录（`-o`）
@@ -38,10 +36,6 @@ Python 3.8 或更高版本（Windows / macOS / Linux 均可）。Windows 上双�
 ## 安卓版
 
 不想开电脑，直接把安卓版装到手机上用。要求 **Android 10 及以上**。
-
-| 搜索 | 下载 | 设置 |
-| --- | --- | --- |
-| ![安卓版：搜索](screenshot-android-search.png) | ![安卓版：下载](screenshot-android-downloads.png) | ![安卓版：设置](screenshot-android-settings.png) |
 
 ### 安装
 
