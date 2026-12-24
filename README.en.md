@@ -10,7 +10,7 @@ A small Python tool that searches QQ Music for songs or albums and downloads the
 - Quality selection, paging, skipping files you already have, and resuming interrupted downloads from where they stopped
 - **Desktop GUI**: double-click `qqmusic_gui.pyw` to open a window, no command line needed
 - **Android app**: one `.apk` to install on your phone; files land in the phone's `Download/qqmusic` folder — see [Android app](#android-app)
-- **Chinese / English UI**: follows your system language by default (Chinese on a Chinese system, English elsewhere); switch it in the desktop GUI, or with `--lang` on the command line
+- **Chinese / English UI**: follows your system language by default (Chinese on a Chinese system, English elsewhere), and you can switch any time in the desktop GUI or the Android app
 
 > For personal study and sampling only — please support the artists. VIP songs require the login Cookie of your own account, and whether they can be downloaded depends on that account's privileges.
 
@@ -38,8 +38,6 @@ Keep `qqmusic_gui.pyw` in the same folder as `qqmusic.py`. You can pass command-
 
 Rather skip the computer altogether? Install the Android app on your phone. Requires **Android 10 or newer**.
 
-The app's interface is in Chinese.
-
 ### Installing
 
 1. Download `qqmusic-downloader-<version>.apk` from [Releases](https://github.com/FinnFinn1f/qqmusic-downloader/releases)
@@ -48,10 +46,11 @@ The app's interface is in Chinese.
 
 ### Using it
 
-- Three tabs at the bottom: **搜索** (Search) / **下载** (Downloads) / **设置** (Settings)
-- Type a keyword to search for songs or albums, tick what you want and tap **下载选中** (Download selected). Tap an album to see its tracks and pick from them, or tap **下载整张** (Download album) to get the whole thing
-- The Downloads tab shows each item's progress, with **停止** (Stop — finishes the current item, cancels everything still queued) and **清除已结束** (Clear finished)
+- Three tabs at the bottom: **Search** / **Downloads** / **Settings**
+- Type a keyword to search for songs or albums, tick what you want and tap **Download selected**. Tap an album to see its tracks and pick from them, or tap **Download album** to get the whole thing
+- The Downloads tab shows each item's progress, with **Stop** (finishes the current item, cancels everything still queued) and **Clear finished**
 - The settings mirror the command-line options: skip VIP songs (`-s`), save lyrics (`-l`), embed cover art (`-c`), audio quality (`-q`)
+- **Language** switches between 简体中文 and English; "System" (the default) follows the phone's language, and the app's name under its icon follows the phone's language too
 - Files are saved to the phone's **`Download/qqmusic`** folder, with one subfolder per album. File names, lyrics and covers follow the same rules as on desktop
 - To download VIP songs, paste the login Cookie of your own account in Settings, just as on desktop. It is kept only in the app's private storage and removed when the app is uninstalled; it is never uploaded anywhere
 

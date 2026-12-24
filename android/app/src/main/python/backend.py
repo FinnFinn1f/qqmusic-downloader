@@ -3,13 +3,15 @@
 网页（assets/ui/index.html）只通过 Java 桥接调用 handle(方法名, 参数 JSON 字符串)，拿回结果 JSON 字符串。
 搜索、下载这类耗时操作都交给后台线程，handle 立即返回；网页再用 poll 轮询结果，所以桥接线程从不会被网络请求占住。
 搜索、下载、写标签的真正逻辑都在 qqmusic.py 里（构建时从仓库根目录拷进来），这里只做转接。
+
+界面语言由设置里的 lang 决定（auto 跟随手机系统语言），交给 qqmusic.py 的 set_language()。
+任务的状态和结果都存成语言无关的代号和数字，说明文字每次按当前语言生成，所以切换语言后「下载」页的旧任务也跟着变。
 """
 
 import argparse
 import json
 import os
 import queue
-import re
 import shutil
 import sys
 import threading
@@ -26,24 +28,25 @@ try:
 except ImportError:
     jclass = None
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 HOME = os.environ["HOME"]             # 应用私有目录（Chaquopy 设的环境变量），卸载应用时一并清掉
 SETTINGS = os.path.join(HOME, "settings.json")
 COOKIE = os.path.join(HOME, "cookie.txt")
 STAGING = os.path.join(HOME, "staging")     # 先下到这里，写完标签再搬进「下载」目录
-DIR_NAME = "下载/qqmusic"
-DEFAULTS = {"skip_vip": False, "lyrics": False, "cover": False, "quality": "auto"}
+DEFAULTS = {"skip_vip": False, "lyrics": False, "cover": False, "quality": "auto", "lang": "auto"}
+LANGS = ("auto", "zh", "en")
 SONG_FIELDS = tuple(q.Song.__dataclass_fields__)
 ALBUM_FIELDS = tuple(q.Album.__dataclass_fields__)
-DONE_STATES = ("完成", "部分失败", "失败", "已停止")
-BUSY_STATES = ("等待中", "下载中")
+BUSY = ("queued", "running")          # 还没结束的任务状态
+DONE = ("done", "partial", "failed", "stopped")
+OFFLINE = ("network", "http", "cdn")  # ApiError 的类别里属于网络不通、链接失效的
 
 _lock = threading.RLock()
-_current = threading.local()          # 下载线程的「当前任务」和它 print() 出来的内容
+_current = threading.local()          # 下载线程里标记「当前任务」：这个线程 print() 出来的内容不再转发
 _jobs = {}                            # 搜索任务的号 -> 结果；被 poll 取走后就删掉
 _pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="job")
-_search = {}                          # search_id -> q.Pager；只留最近一次搜索，换关键词后旧的翻页缓存就丢掉
-_tasks = []                           # 下载队列，「下载」页显示的就是它
+_search = {}                         # search_id -> q.Pager；只留最近一次搜索，换关键词后旧的翻页缓存就丢掉
+_tasks = []                          # 下载队列，「下载」页显示的就是它
 _queue = queue.Queue()
 _worker = None
 _stop = threading.Event()
@@ -52,21 +55,14 @@ _stop = threading.Event()
 # ---------------------------------------------------------------- 输出与进度
 
 class _Tap:
-    """顶替 sys.stdout / sys.stderr：下载线程里 print() 出来的行记进当前任务；别的线程的原样转发。"""
+    """顶替 sys.stdout / sys.stderr：下载线程里 print() 出来的内容丢掉（结果已经结构化了），别的线程的原样转发。"""
 
     def __init__(self, real):
-        self.real, self._buffer, self._lock = real, "", threading.Lock()
+        self.real = real
 
     def write(self, text):
-        with self._lock:
-            self._buffer += text
-            *lines, self._buffer = self._buffer.split("\n")
-        for line in lines:
-            into = getattr(_current, "lines", None)
-            if into is not None:
-                into.append(line)
-            else:
-                self.real.write(line + "\n")
+        if getattr(_current, "task", None) is None:
+            self.real.write(text)
 
     def flush(self):
         self.real.flush()
@@ -84,11 +80,22 @@ def _on_progress(done, total):
 
 # ---------------------------------------------------------------- 设置与接口对象
 
+
+
+def _fixed(key, value):
+    """把设置值修成合法的：开关转成布尔，音质和语言不认识就回到 auto（旧版本的设置文件、手改坏的值都走得通）。"""
+    if key == "quality":
+        return value if value in ("auto",) + tuple(q.QUALITIES) else "auto"
+    if key == "lang":
+        return value if value in LANGS else "auto"
+    return bool(value)
+
+
 _settings = dict(DEFAULTS)
 try:
     with open(SETTINGS, encoding="utf-8") as _fh:
-        _settings.update(json.load(_fh))
-except (OSError, ValueError):
+        _settings.update({k: _fixed(k, v) for k, v in json.load(_fh).items() if k in DEFAULTS})
+except (OSError, ValueError, AttributeError):
     pass
 _api = None
 
@@ -104,6 +111,17 @@ def api():
     return _api
 
 
+def _apply_language():
+    """让 qqmusic.py 按设置的语言出提示。"auto" 时跟着手机的系统语言：安卓上没有 LANG 这类环境变量，要问 Java。"""
+    lang = _settings.get("lang", "auto")
+    if lang == "auto" and jclass is not None:
+        try:
+            lang = str(jclass("java.util.Locale").getDefault().getLanguage()) or "auto"
+        except Exception:
+            lang = "auto"
+    q.set_language(lang)
+
+
 def _ns(**extra):
     """按设置拼出 qqmusic.py 里各个函数要的 args。"""
     ns = argparse.Namespace(output="", lyrics=_settings["lyrics"], cover=_settings["cover"],
@@ -114,7 +132,7 @@ def _ns(**extra):
 
 
 def _settings_public():
-    return {**_settings, "logged_in": bool(api().key), "cookie_saved": os.path.isfile(COOKIE)}
+    return {**_settings, "ui": q.language(), "logged_in": bool(api().key), "cookie_saved": os.path.isfile(COOKIE)}
 
 
 def _set_settings(args):
@@ -122,12 +140,8 @@ def _set_settings(args):
     with _lock:
         for key in DEFAULTS:
             if key in args:
-                value = args[key]
-                if key == "quality" and value not in ("auto",) + tuple(q.QUALITIES):
-                    value = "auto"
-                if key != "quality":
-                    value = bool(value)
-                _settings[key] = value
+                _settings[key] = _fixed(key, args[key])
+        _apply_language()
         with open(SETTINGS, "w", encoding="utf-8") as fh:
             json.dump(_settings, fh, ensure_ascii=False, indent=2)
         if "cookie" in args:
@@ -147,16 +161,16 @@ def _friendly(text):
     """把 Python 的网络报错换成普通人看得懂的话，原文留在括号里方便排查。"""
     text = str(text).replace("<urlopen error ", "").rstrip(">")
     low = text.lower()
-    for words, words_cn in (
+    for words, zh, en in (
             (("no address associated with hostname", "name or service not known", "getaddrinfo failed",
-              "name resolution", "nodename nor servname"), "域名解析失败"),
-            (("timed out", "timeout"), "连接超时"),
-            (("network is unreachable", "no route to host", "network unreachable"), "网络不可用"),
+              "name resolution", "nodename nor servname"), "域名解析失败", "Domain name lookup failed"),
+            (("timed out", "timeout"), "连接超时", "Connection timed out"),
+            (("network is unreachable", "no route to host", "network unreachable"), "网络不可用", "No network"),
             (("connection refused", "connection reset", "connection aborted", "remote end closed", "record layer failure",
-              "unexpected eof", "ssleoferror"), "连接被中断"),
-            (("certificate", "ssl"), "安全连接失败")):
+              "unexpected eof", "ssleoferror"), "连接被中断", "Connection interrupted"),
+            (("certificate", "ssl"), "安全连接失败", "Secure connection failed")):
         if any(w in low for w in words):
-            return f"{words_cn}，请检查网络后重试（{text}）"
+            return q.t(f"{zh}，请检查网络后重试（{text}）", f"{en} - check the connection and try again ({text})")
     return text
 
 
@@ -179,7 +193,7 @@ def _job(fn):
 def _start_search(args):
     text = str(args.get("text") or "").strip()
     if not text:
-        return {"error": "请输入关键词"}
+        return {"error": q.t("请输入关键词", "Type a keyword first")}
     kind = "album" if args.get("kind") == "album" else "song"
     search_id = uuid.uuid4().hex[:12]
     _search.clear()
@@ -187,29 +201,52 @@ def _start_search(args):
     return _get_page({"search_id": search_id, "page": 1})
 
 
+def _page_note(pager, page):
+    """列表下面那行说明。qqmusic.py 的说法是写给命令行的（-s、按 n），这里按手机上的说法重新组织。"""
+    hidden, fetched, done, shown = pager.facts.get(page, (0, 0, True, q.PAGE_SIZE))
+    parts = []
+    if hidden:
+        parts.append(q.t(f"已按设置跳过 {hidden} 首 VIP", f"{hidden} VIP songs skipped per the settings"))
+        if fetched > 1:
+            parts.append(q.t(f"往后多查了 {fetched - 1} 页", f"{fetched - 1} extra pages fetched"))
+    if shown < q.PAGE_SIZE:
+        parts.append(q.t("后面没有更多结果了", "No more results") if done
+                     else q.t(f"已经查了 {fetched} 页，点「加载更多」继续",
+                              f"{fetched} pages checked so far - tap \"Load more\" to continue"))
+    return q.t("，", ", ").join(parts)
+
+
 def _get_page(args):
     search_id = args.get("search_id")
     pager = _search.get(search_id)
     if pager is None:
-        return {"error": "这次的搜索结果已经不在了，请重新搜索"}
+        return {"error": q.t("这次的搜索结果已经不在了，请重新搜索", "These results are gone - please search again")}
     page = max(int(args.get("page") or 1), 1)
 
     def work():
         items, note = pager.page(page)
-        if items:
-            empty = ""
-        else:
-            empty = q.nothing_found(pager, pager.text) if page == 1 else "没有更多结果了"
-        return {"page": page, "finished": pager.finished, "note": _phone_text(note or ""), "empty": empty,
+        empty = ""
+        if not items:
+            if page > 1:
+                empty = q.t("没有更多结果了", "No more results")
+            elif pager.skip and pager.hidden:
+                empty = q.t(f"没有搜到「{pager.text}」里非 VIP 的歌曲（已按设置跳过 {pager.hidden} 首 VIP）",
+                            f'No non-VIP songs found for "{pager.text}" ({pager.hidden} VIP songs skipped per the settings)')
+            else:
+                empty = q.t(f"没有搜到「{pager.text}」", f'Nothing found for "{pager.text}"')
+        return {"page": page, "finished": pager.finished, "note": _page_note(pager, page), "empty": empty,
                 "items": [{**asdict(item), "index": i} for i, item in enumerate(items, 1)]}
 
     return {"job": _job(work), "search_id": search_id, "page": page, "kind": pager.kind}
 
 
 def _get_tracks(args):
-    album = q.Album(**{k: v for k, v in (args.get("album") or {}).items() if k in ALBUM_FIELDS})
-    if not album.mid:
-        return {"error": "专辑信息不完整，请重新搜索"}
+    try:
+        album = q.Album(**{k: v for k, v in (args.get("album") or {}).items() if k in ALBUM_FIELDS})
+    except TypeError:                           # 必填的字段没给全
+        album = None
+    if album is None or not album.mid:
+        return {"error": q.t("专辑信息不完整，请重新搜索", "Incomplete album info - please search again")}
 
     def work():
         tracks = api().album_tracks(album)
@@ -225,7 +262,7 @@ class _NoJava:
 
     @staticmethod
     def saveToDownloads(*unused):
-        return "这个环境里没有安卓接口"
+        return q.t("这个环境里没有安卓接口", "No Android API in this environment")
 
 
 def _publish(path, subdir):
@@ -258,8 +295,8 @@ def _enqueue(args):
                 item = (q.Album if kind == "album" else q.Song)(**{k: raw[k] for k in fields if k in raw})
             except (TypeError, KeyError):
                 continue                  # 字段不全的条目直接忽略
-            task = {"id": uuid.uuid4().hex[:12], "kind": kind, "title": item.title, "state": "等待中",
-                    "done": 0, "total": 0, "message": "", "saved": [],
+            task = {"id": uuid.uuid4().hex[:12], "kind": kind, "title": item.title, "state": "queued",
+                    "done": 0, "total": 0, "result": None, "saved": [],
                     "item": {k: v for k, v in asdict(item).items() if k in fields}}
             _tasks.append(task)
             _queue.put(task["id"])
@@ -282,31 +319,25 @@ def _work():
         if task is None:
             continue
         if _stop.is_set():
-            _set(task, state="已停止", message="已停止")
+            _set(task, state="stopped", result={"code": "stopped"})
             if _queue.empty():
                 _stop.clear()
             continue
-        _current.task, _current.lines = task, []
-        _set(task, state="下载中")
+        _current.task = task
+        _set(task, state="running")
         try:
-            _download(task)
+            state, result, saved = _download(task)
         except Exception as e:
-            _current.lines = None            # 让下面的报错进系统日志，而不是只进任务自己的记录
             traceback.print_exc(file=_REAL_ERR)
-            _set(task, state="失败", message=_friendly(e) or type(e).__name__)
+            state, result, saved = "failed", {"code": "error", "detail": _friendly(e) or type(e).__name__}, []
         finally:
-            _current.task = _current.lines = None
+            _current.task = None
+        _set(task, state=state, result=result, saved=saved)
         time.sleep(0.3)
 
 
-def _phone_text(line):
-    """qqmusic.py 的提示是写给命令行用户的（有 -s 参数、--help），这里换成手机上的说法。"""
-    return (line.strip().lstrip("×!").strip()
-            .replace("开了 -s：", "").replace("按 n 继续", "点「加载更多」继续")
-            .replace("按 -s 的要求", "按设置").replace("（见 --help）", "").rstrip("，"))
-
-
 def _download(task):
+    """下载一项并把文件搬进「下载」目录；返回 (状态, 结果, 保存下来的文件名)。结果里的代号见 _message。"""
     folder = os.path.join(STAGING, task["id"])
     shutil.rmtree(folder, ignore_errors=True)
     os.makedirs(folder)
@@ -314,45 +345,121 @@ def _download(task):
     try:
         if task["kind"] == "album":
             album = q.Album(**task["item"])
-            ok = q.download_album(api(), album, _ns(output=folder))
+            result = q.download_album(api(), album, _ns(output=folder))
             sub = q.safe_filename(album.title)
             base = os.path.join(folder, sub)
             published = [_publish(os.path.join(base, name), sub) for name in sorted(os.listdir(base))] \
                 if os.path.isdir(base) else []
         else:
             song = q.Song(**task["item"])
-            ok = q.download_song(api(), song, _ns(), dest_dir=folder)
+            result = q.download_song(api(), song, _ns(), dest_dir=folder)
             published = [_publish(os.path.join(folder, name), "") for name in sorted(os.listdir(folder))]
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 
     saved = [name for name, err in published if not err]
-    errors = [f"{name}：{err}" for name, err in published if err]
+    errors = [(name, err) for name, err in published if err]
     if errors:
-        _set(task, saved=saved, state="失败", message=f"保存到「下载」目录失败：{errors[0]}")
-        return
-    lines = _current.lines
-    if ok:
-        if not saved:
-            nothing = next((_phone_text(ln) for ln in lines if "跳过" in ln and "都是 VIP" in ln), "没有下载到任何文件")
-            _set(task, state="完成", message=nothing)
-            return
-        # 部分曲目是 VIP 被跳过时，qqmusic.py 会打印「按 -s 的要求跳过 3 首 VIP 曲目：……」
-        skipped = next((m.group(1) for ln in lines if "跳过" in ln and "全部" not in ln
-                        for m in [re.search(r"跳过 (\d+) 首 VIP", ln)] if m), "")
-        _set(task, saved=saved, state="完成",
-             message=f"已保存 {len(saved)} 个文件到「{DIR_NAME}{('/' + sub) if sub else ''}」"
-                     + (f"（跳过 {skipped} 首 VIP）" if skipped else ""))
-        return
-    # qqmusic.py 打印的结果行，例如「× 拿不到下载地址：VIP 歌曲需要登录……」「专辑完成：成功 9 首，失败 2 首 -> 文件夹」
-    detail = next((_phone_text(ln) for ln in reversed(lines) if ln.strip()[:1] in "×!"), "")
-    if "下载中断" in detail or "下载不完整" in detail:
-        detail = "网络不稳定，这一首试了几次都没下完，请换个网络再试"
-    elif "VIP 歌曲需要登录" in detail and not api().key:
-        detail += "，在「设置」里粘贴 Cookie"
-    summary = next((ln.split("专辑完成：", 1)[1].split(" -> ")[0].strip() for ln in lines if "专辑完成：" in ln), "")
-    _set(task, saved=saved, state="部分失败" if saved else "失败",
-         message=f"{summary}（{detail}）" if summary and detail else summary or detail or "没下载下来")
+        return "failed", {"code": "save", "name": errors[0][0], "cause": errors[0][1]}, saved
+    if task["kind"] == "song":
+        return _song_result(result, saved)
+    return _album_result(result, sub, saved)
+
+
+# Saver.java 返回的是语言无关的代号（见那里的注释），文字在这里按界面语言生成
+SAVE_ERRORS = {
+    "not_ready": ("应用还没初始化完", "the app isn't ready yet"),
+    "missing": ("找不到下好的文件", "the downloaded file is missing"),
+    "create_failed": ("没法在「下载」目录里创建", "can't create it in the Downloads folder"),
+    "open_failed": ("打不开输出流", "can't open the output stream"),
+    "io": ("写入时出错", "write error"),
+}
+
+
+def _save_reason(cause):
+    code, _, detail = cause.partition(":")
+    zh, en = SAVE_ERRORS.get(code, (cause, cause))   # 没登记过的原因原样显示
+    return q.t(zh, en) + (q.t(f"（{detail}）", f" ({detail})") if detail and code in SAVE_ERRORS else "")
+
+
+def _song_result(result, saved):
+    if result.ok:
+        return ("done", {"code": "saved"}, saved) if saved else ("failed", {"code": "nothing"}, [])
+    if result.reason == "download" and result.kind in OFFLINE:
+        return "failed", {"code": result.kind}, []
+    if result.reason == "vip":
+        return "failed", {"code": "vip", "denied": bool(api().key)}, []
+    return "failed", {"code": result.reason, "detail": result.detail}, []      # detail 是原始报错，_message 显示时再翻译
+
+
+def _album_result(result, sub, saved):
+    if result.error:
+        return "failed", {"code": result.error[0], "detail": result.error[1]}, saved
+    if result.skipped and not result.done and not result.failed:      # 整张都是 VIP，按设置全跳过了
+        return "done", {"code": "skipped", "count": result.skipped}, saved
+    if not result.failed:
+        return "done", {"code": "album", "sub": sub, "done": result.done, "skipped": result.skipped}, saved
+    return ("partial" if saved else "failed"), {
+        "code": "album", "sub": sub, "done": result.done, "skipped": result.skipped, "failed": len(result.failed),
+        "vip": sum(reason == "vip" for _, reason, _, _ in result.failed),
+        "offline": sum(reason == "download" and kind in OFFLINE for _, reason, _, kind in result.failed),
+        "denied": bool(api().key)}, saved
+
+
+def _message(task):
+    """任务下面那行说明，按当前语言生成。任务里只存语言无关的结果（代号和数字，见 _download），所以切换语言后旧任务也跟着换。"""
+    result = task["result"]
+    if result is None:
+        return ""
+    code, detail = result["code"], _friendly(result.get("detail", ""))
+    folder = q.t("下载/qqmusic", "Download/qqmusic")
+    if code == "stopped":
+        return q.t("已停止", "Stopped")
+    if code == "saved":
+        n = len(task["saved"])
+        return q.t(f"已保存 {n} 个文件到「{folder}」", f"Saved {n} file{'' if n == 1 else 's'} to {folder}")
+    if code == "skipped":
+        return q.t("这张专辑的曲目都是 VIP，按设置全部跳过了，没有下载文件",
+                   "Every track of this album is VIP, so per the settings they were all skipped - nothing was downloaded")
+    if code == "album":
+        where = f"{folder}/{result['sub']}"
+        if not result.get("failed"):
+            return (q.t(f"专辑已保存到「{where}」", f"Album saved to {where}")
+                    + (q.t(f"（跳过 {result['skipped']} 首 VIP）", f" ({result['skipped']} VIP skipped)")
+                       if result["skipped"] else ""))
+        text = q.t(f"成功 {result['done']} 首，失败 {result['failed']} 首", f"{result['done']} ok, {result['failed']} failed")
+        if result["done"]:
+            text += q.t(f"，已保存的在「{where}」", f" - the rest are in {where}")
+        if result["vip"] and not result["denied"]:
+            text += q.t("；VIP 曲目需要在「设置」里粘贴 VIP 账号的 Cookie",
+                        " - VIP tracks need the Cookie of a VIP account (Settings)")
+        elif result["offline"]:
+            text += q.t("；有几首是网络不稳定没下完", " - some were cut off by a bad connection")
+        return text
+    if code == "vip":
+        return (q.t("当前登录的账号没有这首歌的权限", "The logged-in account has no access to this song") if result["denied"]
+                else q.t("VIP 歌曲，需要在「设置」里粘贴 VIP 账号的 Cookie",
+                         "VIP song - paste the Cookie of a VIP account in Settings"))
+    if code == "unlicensed":
+        return q.t("可能无版权或已下架，换个版本试试", "Probably unlicensed or taken down - try another version")
+    if code == "network":
+        return q.t("网络不稳定，试了几次都没下完，换个网络再试试", "The connection kept dropping - try again on another network")
+    if code in ("http", "cdn"):
+        return q.t("下载链接失效了，重新下载一次就好", "The download link expired - download it again")
+    if code == "url":
+        return q.t(f"获取下载地址失败：{detail}", f"Couldn't get the download URL: {detail}")
+    if code == "download":
+        return q.t(f"没下载下来：{detail}", f"Download failed: {detail}")
+    if code == "tracks":
+        return q.t(f"获取专辑曲目失败：{detail}", f"Couldn't get the track list: {detail}")
+    if code == "empty":
+        return q.t("这张专辑没有曲目", "This album has no tracks")
+    if code == "nothing":
+        return q.t("没有下载到任何文件", "Nothing was downloaded")
+    if code == "save":
+        why = result["name"] + q.t("：", ": ") + _save_reason(result["cause"])
+        return q.t(f"保存到「下载」目录失败：{why}", f"Couldn't save to the Downloads folder: {why}")
+    return q.t(f"出错了：{detail}", f"Something went wrong: {detail}")
 
 
 def _stop_downloads(args):
@@ -364,12 +471,14 @@ def _snapshot():
     """下载队列的当前状态，给界面显示用（不带条目本身）。"""
     with _lock:
         tasks = [{k: v for k, v in t.items() if k != "item"} for t in _tasks]
-    return {"tasks": tasks, "active": any(t["state"] in BUSY_STATES for t in tasks)}
+    for task in tasks:                    # 说明文字在锁外生成：读到的 result / saved 都是整体替换的，不会被改一半
+        task["message"] = _message(task)
+    return {"tasks": tasks, "active": any(t["state"] in BUSY for t in tasks)}
 
 
 def _clear_tasks(args):
     with _lock:
-        _tasks[:] = [t for t in _tasks if t["state"] not in DONE_STATES]
+        _tasks[:] = [t for t in _tasks if t["state"] not in DONE]
     return _snapshot()
 
 
@@ -383,7 +492,8 @@ def _poll(args):
 
 
 def _hello(args):
-    return {"version": VERSION, "dir": DIR_NAME, "settings": _settings_public()}
+    _apply_language()                  # 「跟随系统」时每次打开页面都重新问一次：用户可能中途改了手机的系统语言
+    return {"version": VERSION, "settings": _settings_public()}
 
 
 METHODS = {
@@ -408,12 +518,12 @@ def handle(method, args_json="{}"):
     try:
         fn = METHODS.get(method)
         if fn is None:
-            return _json({"ok": False, "error": f"后台没有「{method}」这个方法"})
+            return _json({"ok": False, "error": q.t(f"后台没有「{method}」这个方法", f'The backend has no method "{method}"')})
         result = fn(json.loads(args_json or "{}"))
         return _json({"ok": "error" not in result, **result})
     except Exception:
         traceback.print_exc(file=_REAL_ERR)
-        return _json({"ok": False, "error": "后台出错了：\n" + traceback.format_exc()[-1200:]})
+        return _json({"ok": False, "error": q.t("后台出错了：\n", "Backend error:\n") + traceback.format_exc()[-1200:]})
 
 
 # ---------------------------------------------------------------- 初始化
@@ -421,6 +531,7 @@ def handle(method, args_json="{}"):
 _REAL_ERR = sys.stderr
 if not isinstance(sys.stdout, _Tap):
     sys.stdout, sys.stderr = _Tap(sys.stdout), _Tap(sys.stderr)
+_apply_language()
 q.progress_callback = _on_progress
 q.print_table = lambda *unused: None      # 整张曲目表用不上：界面里逐首显示进度就够了
 os.makedirs(STAGING, exist_ok=True)

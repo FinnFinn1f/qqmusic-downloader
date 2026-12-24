@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- 默认（英文）：不是中文系统的手机都显示这个名字；中文系统的见 values-zh/strings.xml -->
 <resources>
-    <string name="app_name">QQ音乐下载</string>
+    <string name="app_name">QQ Music Downloader</string>
 </resources>

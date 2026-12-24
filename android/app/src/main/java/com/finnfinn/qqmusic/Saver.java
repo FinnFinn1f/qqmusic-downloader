@@ -20,15 +20,20 @@ import java.io.OutputStream;
 public class Saver {
     static final String ROOT = Environment.DIRECTORY_DOWNLOADS + "/qqmusic";
 
-    /** 成功返回空串，失败返回原因。subdir 为空就放在 qqmusic 根目录下（专辑会建自己的子目录）。 */
+    /**
+     * 成功返回空串；失败返回一个语言无关的代号，后面可以跟一个冒号和补充信息，例如 "create_failed:晴天.mp3"。
+     * 代号有 not_ready（应用还没初始化完）、missing（源文件不存在）、create_failed（建不了条目）、
+     * open_failed（打不开输出流）、io（写入时出错，冒号后是异常信息）。文字由 Python 那边按界面语言生成。
+     * subdir 为空就放在 qqmusic 根目录下（专辑会建自己的子目录）。
+     */
     public static String saveToDownloads(String srcPath, String displayName, String mime, String subdir) {
         Context ctx = App.ctx;
         if (ctx == null) {
-            return "应用还没初始化完";
+            return "not_ready";
         }
         File src = new File(srcPath);
         if (!src.isFile()) {
-            return "文件不存在：" + srcPath;
+            return "missing:" + srcPath;
         }
         ContentResolver resolver = ctx.getContentResolver();
         ContentValues values = new ContentValues();
@@ -41,12 +46,12 @@ public class Saver {
         try {
             uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
             if (uri == null) {
-                return "没法在「下载」目录里创建 " + displayName;
+                return "create_failed:" + displayName;
             }
             try (InputStream in = new FileInputStream(src);
                  OutputStream out = resolver.openOutputStream(uri)) {
                 if (out == null) {
-                    throw new IOException("打不开输出流");
+                    throw new IOException("open_failed");
                 }
                 byte[] buffer = new byte[1 << 16];
                 int n;
@@ -64,7 +69,7 @@ public class Saver {
             if (uri != null) {
                 resolver.delete(uri, null, null);
             }
-            return e.toString();
+            return "io:" + e;
         }
     }
 }
