@@ -16,6 +16,9 @@ _token.txt
 *.part
 *.tmp
 
+# 图形界面记住的本机设置（目前只有界面语言）
+qqmusic_gui.json
+
 # Python
 __pycache__/
 *.py[cod]

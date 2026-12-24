@@ -6,11 +6,14 @@
     双击本文件（.pyw 会用 pythonw 打开，没有黑色控制台窗口），或者命令行运行:
     python qqmusic_gui.pyw                      打开窗口
     python qqmusic_gui.pyw 晴天 -s -o D:\\Music   预填选项并直接搜索（参数和 qqmusic.py 通用）
+    python qqmusic_gui.pyw --lang en             指定界面语言（默认跟随系统）
 
 qqmusic_gui.pyw 要和 qqmusic.py 放在同一个目录；登录 Cookie 同样读脚本目录下的 cookie.txt。
+界面语言在窗口里的「语言」下拉框切换，选择记在同目录的 qqmusic_gui.json 里，下次打开还是这个语言。
 """
 
 import argparse
+import json
 import os
 import queue
 import subprocess
@@ -27,17 +30,63 @@ except ImportError:        # 个别 Linux 发行版把 tkinter 拆成了单独�
 
 import qqmusic as q
 
-TITLE = "QQ音乐搜索下载小工具"
 QUALITY_VALUES = ("auto", "128", "320", "flac")       # 音质下拉框各个选项对应的 -q 取值
-QUALITY_NAMES = ("自动", "128k", "320k", "FLAC")
-COLUMNS = {                                          # (列 id, 表头, 宽度, 是否随窗口拉伸, 对齐)
-    "song": (("number", "#", 40, False, "center"), ("name", "歌名", 240, True, "w"),
-             ("singer", "歌手", 150, True, "w"), ("album", "专辑", 190, True, "w"),
-             ("time", "时长", 60, False, "center"), ("size", "大小", 75, False, "center"),
-             ("note", "备注", 55, False, "center")),
-    "album": (("number", "#", 40, False, "center"), ("name", "专辑", 420, True, "w"),
-              ("singer", "歌手", 250, True, "w"), ("date", "发行", 90, False, "center")),
+QUALITY_NAMES = (("自动", "Auto"), "128k", "320k", "FLAC")
+LANG_VALUES = ("auto", "zh", "en")                    # 语言下拉框各个选项对应的 --lang 取值
+STATUSES = {                                          # 下载队列里的状态：代号 -> (中文, 英文, 颜色标签)
+    "queued": ("等待中", "Queued", None),
+    "running": ("下载中", "Downloading", "busy"),
+    "done": ("完成", "Done", "ok"),
+    "failed": ("失败", "Failed", "fail"),
+    "stopped": ("已停止", "Stopped", None),
 }
+PENDING = ("queued", "running")                       # 还没结束的状态
+COLUMNS = {                                          # (列 id, (表头中文, 表头英文), 宽度, 是否随窗口拉伸, 对齐)
+    "song": (("number", ("#", "#"), 40, False, "center"), ("name", ("歌名", "Song"), 240, True, "w"),
+             ("singer", ("歌手", "Artist"), 150, True, "w"), ("album", ("专辑", "Album"), 190, True, "w"),
+             ("time", ("时长", "Time"), 60, False, "center"), ("size", ("大小", "Size"), 75, False, "center"),
+             ("note", ("备注", "Notes"), 55, False, "center")),
+    "album": (("number", ("#", "#"), 40, False, "center"), ("name", ("专辑", "Album"), 420, True, "w"),
+              ("singer", ("歌手", "Artist"), 250, True, "w"), ("date", ("发行", "Released"), 90, False, "center")),
+}
+SETTINGS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "qqmusic_gui.json")
+
+
+def title():
+    return q.t("QQ音乐搜索下载小工具", "QQ Music Downloader")
+
+
+def quality_names():
+    return tuple(q.t(*name) if isinstance(name, tuple) else name for name in QUALITY_NAMES)
+
+
+def lang_names():
+    # 各语言用自己的名字写，看不懂当前语言的人也能找到自己那个
+    return (q.t("跟随系统", "System"), "简体中文", "English")
+
+
+def status_text(code):
+    return q.t(*STATUSES[code][:2])
+
+
+def load_settings():
+    """上次记住的界面设置（目前只有语言）；没有或者读不了就当空的。"""
+    try:
+        with open(SETTINGS_FILE, encoding="utf-8") as fh:
+            value = json.load(fh)
+        return value if isinstance(value, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_language(lang):
+    try:
+        settings = load_settings()
+        settings["lang"] = lang
+        with open(SETTINGS_FILE, "w", encoding="utf-8") as fh:
+            json.dump(settings, fh)
+    except OSError:
+        pass        # 目录只读之类的情况记不住就算了，不影响使用
 
 
 def make_dpi_aware():
@@ -56,12 +105,12 @@ def alert(text, parent=None):
         root = parent or tk.Tk()
         if parent is None:
             root.withdraw()
-        messagebox.showerror(TITLE, text, parent=root)
+        messagebox.showerror(title(), text, parent=root)
         if parent is None:
             root.destroy()
     elif sys.platform == "win32":
         import ctypes
-        ctypes.windll.user32.MessageBoxW(0, text, TITLE, 0x10)
+        ctypes.windll.user32.MessageBoxW(0, text, title(), 0x10)
     else:
         print(text, file=sys.__stderr__)
 
@@ -102,13 +151,15 @@ class App:
         self.searching, self.active, self.stop_flag = False, None, False
         self.again = False                 # 搜索还没回来时又改了关键词 / 选项：等它回来再搜一次
         self.progress = None                # 正在下载的文件：(已下载字节, 总字节)
-        self.message = self.page_message = ""
+        self.notice = None                  # 状态栏上的临时提示 (代号, 数据)，见 notice_text
+        self.task_status = {}               # 下载队列里的行 id -> 状态代号
+        self.texts = []                     # 登记过文案的控件 (控件, 中文, 英文)，切换语言时逐个重设
+        self.message = ""
         self.kind = tk.StringVar(value=kind)
         self._build()
         self.keyword.insert(0, text)
-        if not text:
-            self.message = "输入关键词后回车，或者点「搜索」"
-            self._refresh_status()
+        self.message = q.t("正在搜索…", "Searching…") if text else self.page_message()
+        self._refresh_status()
         q.progress_callback = lambda done, total: setattr(self, "progress", (done, total))
         q.print_table = lambda *unused: None    # 界面里不打印整张曲目表，日志里逐首显示进度就够了
         threading.Thread(target=self._download_loop, daemon=True).start()
@@ -120,11 +171,17 @@ class App:
     def px(self, size):
         return int(size * self.scale)
 
+    def _text(self, widget, zh, en):
+        """给控件设文案并登记下来，切换语言时 apply_language() 会按新语言再设一遍。"""
+        self.texts.append((widget, zh, en))
+        widget.configure(text=q.t(zh, en))
+        return widget
+
     # ---- 界面 ----
 
     def _build(self):
         root, px = self.root, self.px
-        root.title(TITLE + ("  ·  已登录" if self.api.key else ""))
+        root.title(self.window_title())
         # 高度按一页 20 首不用滚动就能看全来定，屏幕不够高就缩到屏幕内
         root.geometry(f"{px(1040)}x{min(px(800), root.winfo_screenheight() - px(90))}")
         root.minsize(px(880), px(560))
@@ -138,38 +195,45 @@ class App:
         top = ttk.Frame(root, padding=(px(10), px(8), px(10), px(4)))
         top.grid(row=0, column=0, sticky="ew")
         top.columnconfigure(1, weight=1)
-        ttk.Label(top, text="关键词").grid(row=0, column=0, padx=(0, px(6)))
+        self._text(ttk.Label(top), "关键词", "Keyword").grid(row=0, column=0, padx=(0, px(6)))
         self.keyword = ttk.Entry(top)
         self.keyword.grid(row=0, column=1, sticky="ew")
         self.keyword.bind("<Return>", lambda event: self.search())
         self.keyword.bind("<Control-a>", lambda event: self.keyword.selection_range(0, "end"))
-        for col, label, value, padx in ((2, "歌曲", "song", px(10)), (3, "专辑", "album", px(2))):
-            radio = ttk.Radiobutton(top, text=label, value=value, variable=self.kind, command=self.search)
+        for col, labels, value, padx in ((2, ("歌曲", "Songs"), "song", px(10)),
+                                         (3, ("专辑", "Albums"), "album", px(2))):
+            radio = self._text(ttk.Radiobutton(top, value=value, variable=self.kind, command=self.search), *labels)
             radio.grid(row=0, column=col, padx=(padx, 0))
-        self.search_btn = ttk.Button(top, text="搜索", width=8, command=self.search)
+        self.search_btn = self._text(ttk.Button(top, width=8, command=self.search), "搜索", "Search")
         self.search_btn.grid(row=0, column=4, padx=(px(10), 0))
 
-        # 第二行：和命令行选项一一对应的开关
+        # 第二行：和命令行选项一一对应的开关，最后是界面语言
         opts = ttk.Frame(root, padding=(px(10), 0, px(10), px(6)))
         opts.grid(row=1, column=0, sticky="ew")
         opts.columnconfigure(6, weight=1)
         self.skip_vip = tk.BooleanVar(value=self.opts.skip_vip)
         self.lyrics = tk.BooleanVar(value=self.opts.lyrics)
         self.cover = tk.BooleanVar(value=self.opts.cover)
-        skip = ttk.Checkbutton(opts, text="无视 VIP 歌曲", variable=self.skip_vip, command=self.search)
+        skip = self._text(ttk.Checkbutton(opts, variable=self.skip_vip, command=self.search),
+                          "无视 VIP 歌曲", "Skip VIP")
         skip.grid(row=0, column=0, padx=(0, px(16)))
-        ttk.Checkbutton(opts, text="保存歌词", variable=self.lyrics).grid(row=0, column=1, padx=(0, px(16)))
-        ttk.Checkbutton(opts, text="封面写进文件", variable=self.cover).grid(row=0, column=2, padx=(0, px(16)))
-        ttk.Label(opts, text="音质").grid(row=0, column=3, padx=(0, px(4)))
-        self.quality = ttk.Combobox(opts, values=QUALITY_NAMES, state="readonly", width=6)
+        self._text(ttk.Checkbutton(opts, variable=self.lyrics), "保存歌词", "Lyrics").grid(row=0, column=1, padx=(0, px(16)))
+        self._text(ttk.Checkbutton(opts, variable=self.cover), "封面写进文件", "Cover").grid(row=0, column=2, padx=(0, px(16)))
+        self._text(ttk.Label(opts), "音质", "Quality").grid(row=0, column=3, padx=(0, px(4)))
+        self.quality = ttk.Combobox(opts, values=quality_names(), state="readonly", width=6)
         self.quality.current(QUALITY_VALUES.index(self.opts.quality))
         self.quality.bind("<<ComboboxSelected>>", lambda event: self.render())
         self.quality.grid(row=0, column=4, padx=(0, px(16)))
-        ttk.Label(opts, text="保存到").grid(row=0, column=5, padx=(0, px(4)))
+        self._text(ttk.Label(opts), "保存到", "Save to").grid(row=0, column=5, padx=(0, px(4)))
         self.output = ttk.Entry(opts)
         self.output.insert(0, self.opts.output)
         self.output.grid(row=0, column=6, sticky="ew")
-        ttk.Button(opts, text="浏览…", command=self.browse).grid(row=0, column=7, padx=(px(6), 0))
+        self._text(ttk.Button(opts, command=self.browse), "浏览…", "Browse…").grid(row=0, column=7, padx=(px(6), 0))
+        self._text(ttk.Label(opts), "语言", "Language").grid(row=0, column=8, padx=(px(16), px(4)))
+        self.lang_box = ttk.Combobox(opts, values=lang_names(), state="readonly", width=9)
+        self.lang_box.current(LANG_VALUES.index(q.LANG))
+        self.lang_box.bind("<<ComboboxSelected>>", self.change_language)
+        self.lang_box.grid(row=0, column=9)
 
         # 搜索结果
         table = ttk.Frame(root)
@@ -191,35 +255,38 @@ class App:
         nav = ttk.Frame(root, padding=(px(10), px(6)))
         nav.grid(row=3, column=0, sticky="ew")
         nav.columnconfigure(2, weight=1)
-        self.prev_btn = ttk.Button(nav, text="◀ 上一页", command=lambda: self.go(-1), state="disabled")
+        self.prev_btn = self._text(ttk.Button(nav, command=lambda: self.go(-1), state="disabled"),
+                                   "◀ 上一页", "◀ Previous")
         self.prev_btn.grid(row=0, column=0)
-        self.page_label = ttk.Label(nav, text="第 0 页", width=8, anchor="center")
+        self.page_label = ttk.Label(nav, text="", width=8, anchor="center")
         self.page_label.grid(row=0, column=1, padx=px(4))
-        self.next_btn = ttk.Button(nav, text="下一页 ▶", command=lambda: self.go(1), state="disabled")
+        self.next_btn = self._text(ttk.Button(nav, command=lambda: self.go(1), state="disabled"), "下一页 ▶", "Next ▶")
         self.next_btn.grid(row=0, column=2, sticky="w")
         self.note_label = ttk.Label(nav, text="", foreground="#666666", anchor="e")
         self.note_label.grid(row=0, column=3, sticky="e", padx=px(12))
-        self.dl_btn = ttk.Button(nav, text="下载选中", command=self.download_selected, state="disabled")
+        self.dl_btn = self._text(ttk.Button(nav, command=self.download_selected, state="disabled"),
+                                 "下载选中", "Download selected")
         self.dl_btn.grid(row=0, column=4, padx=(0, px(6)))
-        self.all_btn = ttk.Button(nav, text="下载本页全部", command=self.download_page, state="disabled")
+        self.all_btn = self._text(ttk.Button(nav, command=self.download_page, state="disabled"),
+                                  "下载本页全部", "Download this page")
         self.all_btn.grid(row=0, column=5)
 
         # 下载队列 + 日志
         pane = ttk.PanedWindow(root, orient="horizontal")
         pane.grid(row=4, column=0, sticky="nsew", padx=px(10), pady=(0, px(6)))
-        tasks = ttk.Labelframe(pane, text="下载队列", padding=px(4))
+        tasks = self._text(ttk.Labelframe(pane, padding=px(4)), "下载队列", "Download queue")
         pane.add(tasks, weight=1)
         tasks.columnconfigure(0, weight=1)
         tasks.rowconfigure(0, weight=1)
         self.queue = ttk.Treeview(tasks, columns=("status", "name"), show="headings", selectmode="none", height=4)
-        self.queue.heading("status", text="状态")
-        self.queue.heading("name", text="内容")
-        self.queue.column("status", width=px(70), minwidth=px(60), stretch=False, anchor="center")
+        self.queue.heading("status", text=q.t("状态", "Status"))
+        self.queue.heading("name", text=q.t("内容", "Item"))
+        self.queue.column("status", width=px(86), minwidth=px(60), stretch=False, anchor="center")
         self.queue.column("name", width=px(300), stretch=True, anchor="w")
         self.queue.grid(row=0, column=0, sticky="nsew")
         for tag, color in (("busy", "#555555"), ("ok", "#1a7f37"), ("fail", "#c62828")):
             self.queue.tag_configure(tag, foreground=color)
-        log = ttk.Labelframe(pane, text="日志", padding=px(4))
+        log = self._text(ttk.Labelframe(pane, padding=px(4)), "日志", "Log")
         pane.add(log, weight=1)
         log.columnconfigure(0, weight=1)
         log.rowconfigure(0, weight=1)
@@ -239,10 +306,40 @@ class App:
         self.progressbar.grid(row=0, column=0, padx=(0, px(10)))
         self.status_label = ttk.Label(bar, text="", anchor="w")
         self.status_label.grid(row=0, column=1, sticky="ew")
-        self.stop_btn = ttk.Button(bar, text="停止", command=self.stop, state="disabled")
+        self.stop_btn = self._text(ttk.Button(bar, command=self.stop, state="disabled"), "停止", "Stop")
         self.stop_btn.grid(row=0, column=2, padx=(0, px(6)))
-        ttk.Button(bar, text="打开保存目录", command=self.open_folder).grid(row=0, column=3)
+        self._text(ttk.Button(bar, command=self.open_folder), "打开保存目录", "Open folder").grid(row=0, column=3)
         self.keyword.focus_set()
+
+    def window_title(self):
+        return title() + (q.t("  ·  已登录", "  ·  Logged in") if self.api.key else "")
+
+    def change_language(self, event=None):
+        q.set_language(LANG_VALUES[self.lang_box.current()])
+        save_language(q.LANG)
+        self.apply_language()
+
+    def apply_language(self):
+        """切换语言后把界面上所有文字换成新的。日志框里已经打出来的旧内容不动。"""
+        self.root.title(self.window_title())
+        for widget, zh, en in self.texts:
+            widget.configure(text=q.t(zh, en))
+        quality = self.args().quality            # 先记下选的是哪一档：换了选项文字之后 current() 就对不上了
+        self.quality.configure(values=quality_names())
+        self.quality.current(QUALITY_VALUES.index(quality))
+        self.lang_box.configure(values=lang_names())
+        self.lang_box.current(LANG_VALUES.index(q.LANG))
+        self.queue.heading("status", text=q.t("状态", "Status"))
+        self.queue.heading("name", text=q.t("内容", "Item"))
+        for iid, code in self.task_status.items():
+            self.queue.item(iid, values=(status_text(code), self.queue.set(iid, "name")))
+        self.render()
+        if self.pager:
+            self.page_label.configure(text=q.t(f"第 {self.page_no} 页", f"Page {self.page_no}"))
+            self.note_label.configure(text=self.pager.note_text(self.page_no) or "")
+        self.search_btn.configure(text=q.t("搜索中…", "Searching…") if self.searching else q.t("搜索", "Search"))
+        self.message = self.notice_text(self.notice) if self.notice else self.page_message()
+        self._refresh_status()
 
     def args(self):
         """按界面上的选项拼出 qqmusic.py 里各个函数要的 args。"""
@@ -255,13 +352,13 @@ class App:
         kind, quality = self.items_kind, self.args().quality
         self.tree.configure(columns=[column[0] for column in COLUMNS[kind]])
         for col, heading, width, stretch, anchor in COLUMNS[kind]:
-            self.tree.heading(col, text=heading)
+            self.tree.heading(col, text=q.t(*heading))
             self.tree.column(col, width=self.px(width), minwidth=self.px(40), stretch=stretch, anchor=anchor)
         self.tree.delete(*self.tree.get_children())
         for i, item in enumerate(self.items, 1):
             if kind == "song":
                 size = q.human_size(item.sizes[quality]) if item.sizes.get(quality) else "-"
-                row = (i, item.name, "、".join(item.singers), item.album, q.fmt_time(item.interval), size,
+                row = (i, item.name, q.t("、", ", ").join(item.singers), item.album, q.fmt_time(item.interval), size,
                        "VIP" if item.vip else "")
             else:
                 row = (i, item.name, item.singer, item.date)
@@ -292,11 +389,10 @@ class App:
             self._show_page(pager, page, *pager.page(page))
             return
         self.searching = True
-        self.search_btn.configure(state="disabled", text="搜索中…")
+        self.search_btn.configure(state="disabled", text=q.t("搜索中…", "Searching…"))
         self.dl_btn.configure(state="disabled")
         self.all_btn.configure(state="disabled")
-        self.message = f"正在搜索「{pager.text}」第 {page} 页…"
-        self._refresh_status()
+        self.show(("searching", pager, page))
         threading.Thread(target=self._fetch, args=(pager, page), daemon=True).start()
 
     def _fetch(self, pager, page):
@@ -304,10 +400,10 @@ class App:
             items, note = pager.page(page)
             self.ui.put(("page", pager, page, items, note))
         except q.ApiError as e:
-            self.ui.put(("message", f"搜索失败: {e}"))
+            self.ui.put(("notice", ("search_fail", str(e))))
         except Exception:
             traceback.print_exc()            # 进日志
-            self.ui.put(("message", "搜索时出错了，详见日志"))
+            self.ui.put(("notice", ("search_error",)))
         finally:
             self.ui.put(("searched",))
 
@@ -316,20 +412,53 @@ class App:
             return                          # 已经换了关键词，旧结果不要了
         self.page_no, self.items, self.items_kind = page, items, pager.kind
         self.render()
-        self.page_label.configure(text=f"第 {page} 页")
-        self.note_label.configure(text=note or "")
+        self.page_label.configure(text=q.t(f"第 {page} 页", f"Page {page}"))
+        self.note_label.configure(text=pager.note_text(page) or "")
         self.prev_btn.configure(state="normal" if page > 1 else "disabled")
         self.next_btn.configure(state="disabled" if pager.finished else "normal")
         state = "normal" if items else "disabled"
         self.dl_btn.configure(state=state)
         self.all_btn.configure(state=state)
-        if not items:
-            self.page_message = q.nothing_found(pager, pager.text) if page == 1 else "没有更多结果了"
-        else:
-            self.page_message = f"「{pager.text}」第 {page} 页，共 {len(items)} 条。双击某一行，或选中后点「下载选中」"
-            if not self.api.key and not self.skip_vip.get():
-                self.page_message += "（没有登录 Cookie，标了 VIP 的下不了）"
-        self.message = self.page_message
+        self.notice, self.message = None, self.page_message()
+        self._refresh_status()
+
+    def page_message(self):
+        """状态栏上关于当前页的那句说明。"""
+        if not self.pager:
+            return q.t("输入关键词后回车，或者点「搜索」", "Type a keyword and press Enter, or click Search")
+        if not self.items:
+            if self.page_no <= 1:
+                return q.nothing_found(self.pager, self.pager.text)
+            return q.t("没有更多结果了", "No more results")
+        text = q.t(f"「{self.pager.text}」第 {self.page_no} 页，共 {len(self.items)} 条。双击某一行，或选中后点「下载选中」",
+                   f'"{self.pager.text}" - page {self.page_no}, {len(self.items)} result(s). '
+                   'Double-click a row, or select rows and click "Download selected"')
+        if not self.api.key and not self.skip_vip.get():
+            text += q.t("（没有登录 Cookie，标了 VIP 的下不了）", " (no login Cookie, so songs marked VIP can't be downloaded)")
+        return text
+
+    def show(self, notice):
+        """在状态栏上放一条临时提示（有任务在下载时先显示进度，下载完再回到这条）。"""
+        self.notice, self.message = notice, self.notice_text(notice)
+        self._refresh_status()
+
+    def notice_text(self, notice):
+        """临时提示的文字：状态栏上记的是代号和数据，所以切换语言后能按新语言重新生成。"""
+        kind, data = notice[0], notice[1:]
+        if kind == "searching":
+            return q.t(f"正在搜索「{data[0].text}」第 {data[1]} 页…", f'Searching "{data[0].text}" - page {data[1]}…')
+        if kind == "search_fail":
+            return q.t(f"搜索失败: {data[0]}", f"Search failed: {data[0]}")
+        if kind == "search_error":
+            return q.t("搜索时出错了，详见日志", "The search failed - see the log")
+        if kind == "queued":
+            return q.t(f"已加入下载队列：{data[0]} 项", f"Added to the download queue: {data[0]} item(s)")
+        if kind == "stop":
+            return q.t("当前这一项下完就停，队列里没开始的会取消",
+                       "Stopping after the current item; queued items will be cancelled")
+        if kind == "failed":
+            return q.t(f"没下下来：{data[0]}（原因见日志）", f"Failed: {data[0]} (see the log for the reason)")
+        return q.t("已停止：队列里没开始的任务都取消了", "Stopped: queued tasks that hadn't started were cancelled")
 
     # ---- 下载 ----
 
@@ -339,10 +468,10 @@ class App:
             return
         kind, args = self.items_kind, self.args()
         for item in items:
-            iid = self.queue.insert("", "end", values=("等待中", item.title))
+            iid = self.queue.insert("", "end", values=(status_text("queued"), item.title))
+            self.task_status[iid] = "queued"
             self.tasks.put((kind, item, args, iid))
-        self.message = f"已加入下载队列：{len(items)} 项"
-        self._refresh_status()
+        self.show(("queued", len(items)))
 
     def download_selected(self):
         if self.items:
@@ -358,21 +487,20 @@ class App:
 
     def stop(self):
         self.stop_flag = True
-        self.message = "当前这一项下完就停，队列里没开始的会取消"
-        self._refresh_status()
+        self.show(("stop",))
 
     def _download_loop(self):
         """后台线程：从队列里一项一项取出来下载。"""
         while True:
             kind, item, args, iid = self.tasks.get()
-            self.ui.put(("task", iid, "下载中"))
+            self.ui.put(("task", iid, "running"))
             try:
                 download = q.download_album if kind == "album" else q.download_song
                 ok = download(self.api, item, args)
             except Exception:
                 traceback.print_exc()            # 进日志
                 ok = False
-            self.ui.put(("task", iid, "完成" if ok else "失败"))
+            self.ui.put(("task", iid, "done" if ok else "failed"))
             time.sleep(0.3)
             if self.stop_flag:
                 self.stop_flag = False
@@ -381,7 +509,7 @@ class App:
                         iid = self.tasks.get_nowait()[3]
                     except queue.Empty:
                         break
-                    self.ui.put(("task", iid, "已停止"))
+                    self.ui.put(("task", iid, "stopped"))
 
     def browse(self):
         path = filedialog.askdirectory(parent=self.root, initialdir=self.output.get().strip() or None,
@@ -399,11 +527,14 @@ class App:
             else:
                 subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", path])
         except OSError as e:
-            messagebox.showerror(TITLE, f"打不开目录 {path}:\n{e}", parent=self.root)
+            messagebox.showerror(title(), q.t(f"打不开目录 {path}:\n{e}", f"Can't open the folder {path}:\n{e}"),
+                                 parent=self.root)
 
     def close(self):
-        waiting = sum(self.queue.set(iid, "status") in ("等待中", "下载中") for iid in self.queue.get_children())
-        if waiting and not messagebox.askyesno(TITLE, f"还有 {waiting} 项没下完，确定退出吗？", parent=self.root):
+        waiting = sum(self.task_status.get(iid) in PENDING for iid in self.queue.get_children())
+        if waiting and not messagebox.askyesno(title(), q.t(f"还有 {waiting} 项没下完，确定退出吗？",
+                                                           f"{waiting} item(s) haven't finished downloading. Quit anyway?"),
+                                               parent=self.root):
             return
         self.root.after_cancel(self._timer)      # 不然窗口关掉后轮询还会再触发一次
         self.root.destroy()
@@ -427,27 +558,30 @@ class App:
                 break
             if event[0] == "page":
                 self._show_page(*event[1:])
-            elif event[0] == "message":
-                self.message = event[1]
+            elif event[0] == "notice":
+                self.show(event[1])
             elif event[0] == "searched":
                 self.searching = False
-                self.search_btn.configure(state="normal", text="搜索")
+                self.search_btn.configure(state="normal", text=q.t("搜索", "Search"))
                 if self.again:
                     self.again = False
                     self.load(1)
             elif event[0] == "task":
                 _, iid, status = event
-                tag = {"下载中": "busy", "完成": "ok", "失败": "fail"}.get(status)
-                self.queue.item(iid, values=(status, self.queue.set(iid, "name")), tags=(tag,) if tag else ())
+                self.task_status[iid] = status
+                self.queue.item(iid, values=(status_text(status), self.queue.set(iid, "name")),
+                                tags=(STATUSES[status][2],) if STATUSES[status][2] else ())
                 self.queue.see(iid)
-                if status == "下载中":
+                if status == "running":
                     self.active, self.progress = iid, None
                 elif self.active == iid:
                     self.active = None
-                    self.message = (f"没下下来：{self.queue.set(iid, 'name')}（原因见日志）" if status == "失败"
-                                    else self.page_message)
-                elif status == "已停止":
-                    self.message = "已停止：队列里没开始的任务都取消了"
+                    if status == "failed":
+                        self.show(("failed", self.queue.set(iid, "name")))
+                    else:
+                        self.notice, self.message = None, self.page_message()
+                elif status == "stopped":
+                    self.show(("stopped",))
         lines = []
         while len(lines) < 500:
             try:
@@ -470,12 +604,13 @@ class App:
         if self.active:
             name = self.queue.set(self.active, "name")
             done, total = self.progress or (0, 0)
-            text = f"正在下载：{name}"
+            text = q.t(f"正在下载：{name}", f"Downloading: {name}")
             if done:
                 text += f"   {q.human_size(done)}" + (f" / {q.human_size(total)}   {min(done * 100 // total, 100)}%"
                                                      if total else "")
             if self.tasks.qsize():
-                text += f"   （队列里还有 {self.tasks.qsize()} 项）"
+                text += q.t(f"   （队列里还有 {self.tasks.qsize()} 项）",
+                            f"   ({self.tasks.qsize()} more in the queue)")
             self.progressbar["value"] = done * 100 / total if total else 0
         else:
             text = self.message
@@ -487,11 +622,16 @@ class App:
 
 
 def main(argv=None):
-    opts = q.build_parser().parse_args(argv)
+    argv = sys.argv[1:] if argv is None else argv
+    q.set_language(q.argv_language(argv) or load_settings().get("lang") or "auto")
+    opts = q.build_parser(argv).parse_args(argv)
     if tk is None:
-        alert("这个 Python 没有 tkinter，打不开图形界面。\n\n"
-              "Windows / macOS：用官方安装包重装 Python 时勾选 tcl/tk\n"
-              "Debian / Ubuntu：sudo apt install python3-tk")
+        alert(q.t("这个 Python 没有 tkinter，打不开图形界面。\n\n"
+                  "Windows / macOS：用官方安装包重装 Python 时勾选 tcl/tk\n"
+                  "Debian / Ubuntu：sudo apt install python3-tk",
+                  "This Python has no tkinter, so the graphical interface can't start.\n\n"
+                  "Windows / macOS: reinstall Python with the official installer and tick tcl/tk\n"
+                  "Debian / Ubuntu: sudo apt install python3-tk"))
         return 1
     make_dpi_aware()
     root = tk.Tk()

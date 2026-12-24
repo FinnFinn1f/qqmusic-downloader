@@ -10,7 +10,7 @@ A small Python tool that searches QQ Music for songs or albums and downloads the
 - Quality selection, paging, skipping files you already have, and resuming interrupted downloads from where they stopped
 - **Desktop GUI**: double-click `qqmusic_gui.pyw` to open a window, no command line needed
 - **Android app**: one `.apk` to install on your phone; files land in the phone's `Download/qqmusic` folder — see [Android app](#android-app)
-- **Chinese / English UI**: the text follows your system language by default (Chinese on a Chinese system, English elsewhere); force one with `--lang zh` / `--lang en`
+- **Chinese / English UI**: follows your system language by default (Chinese on a Chinese system, English elsewhere); switch it in the desktop GUI, or with `--lang` on the command line
 
 > For personal study and sampling only — please support the artists. VIP songs require the login Cookie of your own account, and whether they can be downloaded depends on that account's privileges.
 
@@ -24,14 +24,15 @@ The GUI uses Python's built-in tkinter. The official Windows / macOS installers 
 
 Don't want to deal with the command line? Just double-click `qqmusic_gui.pyw` (on Windows this opens no console window; `python qqmusic_gui.pyw` works too).
 
-- Type a keyword and press Enter to search, pick **歌曲** (Songs) or **专辑** (Albums), and page through results with **上一页 / 下一页** (Previous / Next)
-- **Double-click a row** to download it; or select several rows (hold `Ctrl` / `Shift`, `Ctrl+A` for all) and click **下载选中** (Download selected). **下载本页全部** (Download this page) is there too
+- Type a keyword and press Enter to search, pick **Songs** or **Albums**, and page through results with **Previous / Next**
+- **Double-click a row** to download it; or select several rows (hold `Ctrl` / `Shift`, `Ctrl+A` for all) and click **Download selected**. **Download this page** is there too
 - The switches at the top map one-to-one onto the command-line options: skip VIP songs (`-s`), save lyrics (`-l`), embed cover art (`-c`), audio quality (`-q`), output folder (`-o`)
 - Searching and downloading run in the background, so you can keep searching and adding to the queue while it downloads. The download queue and log sit below, and the button in the bottom-right corner opens the output folder
-- **停止** (Stop) lets the current item finish and cancels the ones still waiting
-- The login Cookie is read from `cookie.txt` next to the script, same as on the command line; the title bar shows 已登录 (logged in) when one is loaded
+- **Stop** lets the current item finish and cancels the ones still waiting
+- The login Cookie is read from `cookie.txt` next to the script, same as on the command line; the title bar shows "Logged in" when one is loaded
+- The **Language** dropdown (System / 简体中文 / English) switches the interface language right away and remembers it in `qqmusic_gui.json` next to the script
 
-Keep `qqmusic_gui.pyw` in the same folder as `qqmusic.py`. You can pass command-line options at startup to pre-fill them, e.g. `python qqmusic_gui.pyw 晴天 -s -o D:\Music` runs that search with those options right away (`-n` / `-f` / `-p` only make sense on the command line and are ignored).
+Keep `qqmusic_gui.pyw` in the same folder as `qqmusic.py`. You can pass command-line options at startup to pre-fill them, e.g. `python qqmusic_gui.pyw 晴天 -s -o D:\Music` runs that search with those options right away (`-n` / `-f` / `-p` only make sense on the command line and are ignored); `--lang zh` / `--lang en` picks the interface language.
 
 ## Android app
 
