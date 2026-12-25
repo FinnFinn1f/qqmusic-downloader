@@ -1,0 +1,106 @@
+name: iOS
+
+# 在 GitHub 的 macOS 服务器上编译 iOS 版，在模拟器里跑界面测试（ios/QQMusicDownloaderUITests），再编出给真机用的安装包。
+# QQ 音乐的接口不认美国服务器的地址（实测 HTTP 500），所以界面测试对着本地的接口替身做（ios/Scripts/mock_api.py）。
+# 截图、应用存下来的文件、日志放在这次运行的附件 ios-simulator 里；安装包放在附件 ios-ipa 里。
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "ios/**"
+      - ".github/workflows/ios.yml"
+      - "qqmusic.py"
+      - "android/app/src/main/python/backend.py"
+      - "android/app/src/main/assets/ui/index.html"
+  pull_request:
+    paths:
+      - "ios/**"
+      - ".github/workflows/ios.yml"
+      - "qqmusic.py"
+      - "android/app/src/main/python/backend.py"
+      - "android/app/src/main/assets/ui/index.html"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  simulator:
+    name: Build and test in the iOS Simulator
+    # macos-latest 是 arm64，排队经常被取消（容量紧张）；Intel 型的用得多一些。Python 运行时两种模拟器都有
+    runs-on: macos-15-intel
+    timeout-minutes: 50
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show the toolchain
+        run: |
+          xcodebuild -version
+          python3 --version
+          xcrun simctl list devices available | grep -E "^-- |iPhone" | head -n 12
+
+      - name: Cache the Python runtime and XcodeGen
+        uses: actions/cache@v4
+        with:
+          path: ios/.build
+          key: ios-python-3.14-b16-xcodegen-2.49.1-${{ runner.arch }}
+
+      # 准备、启动接口替身和模拟器、编译、跑测试、收集结果、核对下载下来的文件，都在这个脚本里
+      - name: Build and run the UI tests in the simulator
+        run: sh ios/Scripts/test.sh "iPhone 16" 18.5
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-simulator
+          path: |
+            ios/out
+            ios/build.log
+            ios/mock.log
+          retention-days: 7
+          if-no-files-found: warn
+
+  ipa:
+    name: Build the .ipa for devices
+    # 等模拟器里的测试都过了才编安装包。推送时只在 main 上编（别的分支调试用不着），手动触发和 PR 都会编
+    if: always() && needs.simulator.result == 'success' && (github.event_name != 'push' || github.ref == 'refs/heads/main')
+    needs: simulator
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/cache@v4
+        with:
+          path: ios/.build
+          key: ios-python-3.14-b16-xcodegen-2.49.1-${{ runner.arch }}
+
+      - name: Prepare the build
+        run: sh ios/Scripts/prepare.sh
+
+      - name: Generate the Xcode project
+        working-directory: ios
+        run: .build/tools/xcodegen/bin/xcodegen generate
+
+      - name: Build the unsigned .ipa
+        run: sh ios/Scripts/build-ipa.sh
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-ipa
+          path: |
+            ios/dist
+            ios/ipa-build.log
+          retention-days: 14
+          if-no-files-found: warn

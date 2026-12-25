@@ -2,7 +2,7 @@
 
 **简体中文** | [English](README.en.md)
 
-一个 Python 小工具：搜索歌曲或专辑，选个序号就能下载，可选保存歌词、把封面写进音频文件。带图形界面（`qqmusic_gui.pyw`）和命令行（`qqmusic.py`）两种用法，另有一个能直接装到手机上的安卓版。
+一个 Python 小工具：搜索歌曲或专辑，选个序号就能下载，可选保存歌词、把封面写进音频文件。带图形界面（`qqmusic_gui.pyw`）和命令行（`qqmusic.py`）两种用法，另有一个能直接装到手机上的安卓版和一个 iOS 版。
 
 - **零依赖**：只用 Python 标准库，不用 `pip install` 任何东西
 - **单曲 / 整张专辑**都可以下
@@ -10,7 +10,8 @@
 - 支持音质选择、翻页、断点跳过（已下载的自动跳过），下载中途断线会从断点接着下
 - **图形界面**：双击 `qqmusic_gui.pyw` 就能打开窗口，不想敲命令行用它
 - **安卓版**：一个 `.apk` 装到手机上就能用，文件存进手机的「下载/qqmusic」目录，见[安卓版](#安卓版)
-- **中英双语**：界面默认跟随系统语言（中文系统显示中文，其余显示英文），图形界面和安卓版里可以随时切换
+- **iOS 版**：和安卓版是同一个界面、同一套逻辑。Releases 里有安装包，装之前要用自己的 Apple ID 签一下，见[iOS 版](#ios-版)
+- **中英双语**：界面默认跟随系统语言（中文系统显示中文，其余显示英文），图形界面、安卓版和 iOS 版里都可以随时切换
 
 > 仅供个人学习试听使用，请支持正版。VIP 歌曲需要你自己账号的登录 Cookie，且能否下载取决于该账号的权限。
 
@@ -71,6 +72,58 @@ cd android
 ```
 
 需要 JDK 17 和 Android SDK（设好 `ANDROID_HOME` 环境变量，或在 `android/local.properties` 里写 `sdk.dir`）。没有配置签名文件时用的是调试签名，只适合自己装着玩；要正式签名，在 `android/keystore.properties` 里写 `storeFile` / `storePassword` / `keyAlias` / `keyPassword`（这个文件和密钥都不要提交）。`qqmusic.py` 由构建脚本从仓库根目录拷进安装包，仓库里的其他文件都不会被打进去。
+
+## iOS 版
+
+界面和功能与安卓版相同：同一个手机页面，同一个 Python 后端，搜索、下载、写标签用的也是同一份 `qqmusic.py`。要求 **iOS 15 及以上**。
+
+> 这一版**只在模拟器里测过，没上过真机**。而且模拟器测试是在 GitHub 的服务器上跑的，那边在美国、QQ 音乐的接口不认它的地址，所以测试时对着的是一个照着 QQ 音乐接口写的本地替身（搜索、下载、存文件的整个过程都走了一遍，只是拿回来的歌是替身自己编的）。真实的搜索、下载逻辑和电脑版、安卓版是同一份代码。真机上遇到问题请提 issue。
+
+### 安装
+
+iOS 不像安卓那样点开一个文件就能装：应用必须用 Apple 账号签名，而这里没有开发者证书。所以 [Releases](https://github.com/FinnFinn1f/qqmusic-downloader/releases) 里的 `qqmusic-downloader-ios-v版本号.ipa` **只做了本地签名，不能直接装**，装之前用下面任意一个工具、配上自己的 Apple ID 把它重新签一遍：
+
+| 工具 | 大致做法 | 需要电脑吗 |
+| --- | --- | --- |
+| [爱思助手](https://www.i4.cn/) | 用它的「IPA 签名」登录 Apple ID 给这个 `.ipa` 签名，再把签好的装到手机上 | 要（Windows / Mac） |
+| [Sideloadly](https://sideloadly.io/) | 手机连上电脑，把 `.ipa` 拖进去，填 Apple ID，点 Start | 要（Windows / Mac） |
+| [AltStore](https://altstore.io/) | 先把 AltStore 装到手机上，再用它打开这个 `.ipa` | 装的时候要；之后手机和电脑连着同一个 Wi-Fi 会自动续签 |
+
+- 用普通 Apple ID（免费账号）签出来的应用 **7 天到期**，到期后重新签一次就行，应用和数据都还在；付费的开发者账号（每年 99 美元）签一次管一年
+- 同一个免费账号最多同时装 3 个这样签名的应用
+- 第一次签名安装后，到手机「设置 › 通用 › VPN 与设备管理」里信任这个开发者，应用才能打开
+- 各个工具的具体步骤、对系统和 iTunes 的要求，以它们自己的说明为准
+
+### 用法
+
+和安卓版一样，只有两处不同：
+
+- 文件保存在 **「文件」App › 我的 iPhone › QQ Music Downloader › qqmusic**（中文系统上应用名是「QQ音乐下载」），专辑各建一个文件夹，可以直接在「文件」App 里播放
+- 切到后台或锁屏之后，系统只给半分钟左右的时间把手上这一项下完，之后应用被暂停，下载也停了；回到应用里会接着下。应用被系统彻底关掉的话，没下完的要重新加进队列（已经下好的文件都还在）
+
+### 自己构建
+
+需要一台 Mac 和 Xcode 16 或更新版本（自带 iOS 模拟器）。Python 运行时、应用图标都不在仓库里，由 `ios/Scripts/prepare.sh` 在构建前准备好：
+
+```bash
+sh ios/Scripts/prepare.sh                      # 下载 Python 运行时和 XcodeGen、拷源文件和页面、取 CA 证书、画图标
+cd ios
+.build/tools/xcodegen/bin/xcodegen generate    # 由 project.yml 生成 QQMusicDownloader.xcodeproj
+open QQMusicDownloader.xcodeproj               # 选上自己的开发团队，装到手机或模拟器上
+```
+
+想在模拟器里实际操作一遍（和 GitHub Actions 里跑的是同一个脚本）：先启动接口替身 `python3 ios/Scripts/mock_api.py`，再在另一个终端里带上它的地址跑测试：
+
+```bash
+TEST_RUNNER_MOCK_API=http://127.0.0.1:8765 xcodebuild test -project ios/QQMusicDownloader.xcodeproj \
+  -scheme QQMusicDownloader -destination 'platform=iOS Simulator,name=iPhone 16'
+```
+
+或者直接 `sh ios/Scripts/test.sh`，它会把这些连同启动模拟器、收集截图和日志、核对下载下来的文件一起做掉。连得上真实的 QQ 音乐时（比如在国内的网络上），测试里会多下载一首真的歌。
+
+Releases 里的安装包是用 `sh ios/Scripts/build-ipa.sh` 编出来的（在上面生成好工程之后运行；产物在 `ios/dist/`，同样只有本地签名）。
+
+工程由 [XcodeGen](https://github.com/yonaskolb/XcodeGen) 根据 `ios/project.yml` 生成，`.xcodeproj` 不进仓库。Python 用的是 [BeeWare 打包的 iOS 版 CPython](https://github.com/beeware/Python-Apple-support)，和命令行用的是同一个大版本；它自带的 OpenSSL 在 iOS 上找不到系统证书，所以应用里带了一份 Mozilla 的 CA 证书包（来自 [certifi](https://github.com/certifi/python-certifi)，MPL 2.0 许可）。
 
 ## 快速开始
 

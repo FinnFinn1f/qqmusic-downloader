@@ -1,0 +1,2 @@
+/* 中文系统上的应用名（「文件」App、桌面图标）；别的语言用 Info.plist 里的默认值 QQ Music Downloader */
+"CFBundleDisplayName" = "QQ音乐下载";

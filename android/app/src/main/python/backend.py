@@ -1,8 +1,11 @@
-"""安卓界面用的接口层。
+"""手机界面用的接口层，安卓和 iOS 共用。
 
-网页（assets/ui/index.html）只通过 Java 桥接调用 handle(方法名, 参数 JSON 字符串)，拿回结果 JSON 字符串。
+网页（安卓的 assets/ui/index.html，iOS 用的是同一个文件）只通过应用壳子的桥接调用 handle(方法名, 参数 JSON 字符串)，拿回结果 JSON 字符串。
 搜索、下载这类耗时操作都交给后台线程，handle 立即返回；网页再用 poll 轮询结果，所以桥接线程从不会被网络请求占住。
 搜索、下载、写标签的真正逻辑都在 qqmusic.py 里（构建时从仓库根目录拷进来），这里只做转接。
+
+和系统打交道的只有两处，各平台各自实现：问系统语言、把下好的文件搬进用户能看到的目录。
+安卓走 Chaquopy 的 Java 互操作（java.jclass，Saver.java 负责存文件），iOS 走壳子建好的 ios_host 模块（见 ios/ 目录）。
 
 界面语言由设置里的 lang 决定（auto 跟随手机系统语言），交给 qqmusic.py 的 set_language()。
 任务的状态和结果都存成语言无关的代号和数字，说明文字每次按当前语言生成，所以切换语言后「下载」页的旧任务也跟着变。
@@ -23,13 +26,24 @@ from dataclasses import asdict
 
 import qqmusic as q
 
+# 自动化测试用：应用带着环境变量 QQMUSIC_API_BASE 启动时（手机上的应用环境变量只有测试工具能设），把 QQ 音乐的各个接口地址
+# 换成这个地址 + 原来的主机名和路径（通常是一个本地写的替身服务，见 ios/Scripts/mock_api.py）。平时没有这个变量，照常连 QQ 音乐
+_MOCK = os.environ.get("QQMUSIC_API_BASE", "").rstrip("/")
+if _MOCK:
+    for _name in ("SEARCH_URL", "SUGGEST_URL", "API_URL", "ALBUM_INFO_URL", "CDN_FALLBACK", "COVER_URL", "COVER_URL_SMALL"):
+        setattr(q, _name, _MOCK + "/" + getattr(q, _name).split("://", 1)[1])
+
 try:
     from java import jclass          # Chaquopy 的 Java 互操作；在电脑上测试时用假的 java 模块顶替
 except ImportError:
     jclass = None
+try:
+    import ios_host                  # iOS 的壳子启动 Python 时建好的模块：documents_dir、system_language()；别的环境里没有它
+except ImportError:
+    ios_host = None
 
 VERSION = "1.1.0"
-HOME = os.environ["HOME"]             # 应用私有目录（Chaquopy 设的环境变量），卸载应用时一并清掉
+HOME = os.environ["HOME"]             # 应用私有目录（安卓上是 Chaquopy 设的环境变量，iOS 上由壳子设好），卸载应用时一并清掉
 SETTINGS = os.path.join(HOME, "settings.json")
 COOKIE = os.path.join(HOME, "cookie.txt")
 STAGING = os.path.join(HOME, "staging")     # 先下到这里，写完标签再搬进「下载」目录
@@ -112,11 +126,14 @@ def api():
 
 
 def _apply_language():
-    """让 qqmusic.py 按设置的语言出提示。"auto" 时跟着手机的系统语言：安卓上没有 LANG 这类环境变量，要问 Java。"""
+    """让 qqmusic.py 按设置的语言出提示。"auto" 时跟着手机的系统语言：手机上没有 LANG 这类环境变量，安卓问 Java，iOS 问壳子。"""
     lang = _settings.get("lang", "auto")
-    if lang == "auto" and jclass is not None:
+    if lang == "auto":
         try:
-            lang = str(jclass("java.util.Locale").getDefault().getLanguage()) or "auto"
+            if jclass is not None:
+                lang = str(jclass("java.util.Locale").getDefault().getLanguage()) or "auto"
+            elif ios_host is not None:
+                lang = str(ios_host.system_language() or "") or "auto"
         except Exception:
             lang = "auto"
     q.set_language(lang)
@@ -265,9 +282,39 @@ class _NoJava:
         return q.t("这个环境里没有安卓接口", "No Android API in this environment")
 
 
+def _ios_save(src, name, subdir):
+    """iOS：把下好的文件搬进「文件」App 里应用的 qqmusic 文件夹（应用的 Documents/qqmusic，专辑各建子文件夹）。
+    同名的文件不覆盖，照安卓媒体库的样子加 (1)、(2)。返回值和 Saver.java 一样：成功是空串，失败是代号，冒号后面跟补充信息。"""
+    root = str(getattr(ios_host, "documents_dir", "") or "")
+    if not root:
+        return "not_ready"
+    if not os.path.isfile(src):
+        return "missing:" + name
+    folder = os.path.join(root, "qqmusic")
+    if subdir:
+        folder = os.path.join(folder, subdir)
+    try:
+        os.makedirs(folder, exist_ok=True)
+    except OSError:
+        return "create_failed:" + name
+    stem, ext = os.path.splitext(name)
+    target, n = os.path.join(folder, name), 1
+    while os.path.lexists(target):
+        n += 1
+        target = os.path.join(folder, f"{stem} ({n}){ext}")
+    try:
+        shutil.move(src, target)
+    except OSError as e:
+        return f"io:{e}"
+    return ""
+
+
 def _publish(path, subdir):
-    """把下载好的一个文件搬进「下载」目录；返回 (文件名, 出错原因)，成功时原因为空串。"""
+    """把下载好的一个文件搬进用户能看到的目录（安卓的「下载/qqmusic」，iOS 是「文件」App 里的 qqmusic 文件夹）；
+    返回 (文件名, 出错原因)，成功时原因为空串。"""
     name = os.path.basename(path)
+    if ios_host is not None:
+        return name, _ios_save(path, name, subdir)
     # .lrc 不能报成 text/plain：媒体库会认为类型和后缀对不上，硬给文件名补上 .txt
     mime = ("audio/mpeg" if name.endswith(".mp3") else "audio/flac" if name.endswith(".flac") else
             "text/plain" if name.endswith(".txt") else "application/octet-stream")
@@ -366,14 +413,27 @@ def _download(task):
     return _album_result(result, sub, saved)
 
 
-# Saver.java 返回的是语言无关的代号（见那里的注释），文字在这里按界面语言生成
+# Saver.java（安卓）和 _ios_save（iOS）返回的是语言无关的代号（见那里的注释），文字在这里按界面语言生成
 SAVE_ERRORS = {
     "not_ready": ("应用还没初始化完", "the app isn't ready yet"),
     "missing": ("找不到下好的文件", "the downloaded file is missing"),
-    "create_failed": ("没法在「下载」目录里创建", "can't create it in the Downloads folder"),
+    "create_failed": (("没法在 qqmusic 文件夹里创建", "can't create it in the qqmusic folder") if ios_host is not None
+                      else ("没法在「下载」目录里创建", "can't create it in the Downloads folder")),
     "open_failed": ("打不开输出流", "can't open the output stream"),
     "io": ("写入时出错", "write error"),
 }
+
+
+def _folder(sub=""):
+    """下载目录的说法，随平台变：安卓是公开的「下载/qqmusic」，iOS 是「文件」App 里应用的 qqmusic 文件夹。sub 是专辑的子文件夹。"""
+    if ios_host is not None:
+        return q.t(f"「文件」App 的 qqmusic/{sub}" if sub else "「文件」App 的 qqmusic 文件夹",
+                   f"qqmusic/{sub} in the Files app" if sub else "qqmusic in the Files app")
+    return q.t(f"「下载/qqmusic/{sub}」", f"Download/qqmusic/{sub}")
+
+
+def _save_target():
+    return q.t("「文件」App", "the Files app") if ios_host is not None else q.t("「下载」目录", "the Downloads folder")
 
 
 def _save_reason(cause):
@@ -412,24 +472,24 @@ def _message(task):
     if result is None:
         return ""
     code, detail = result["code"], _friendly(result.get("detail", ""))
-    folder = q.t("下载/qqmusic", "Download/qqmusic")
+    folder = _folder()
     if code == "stopped":
         return q.t("已停止", "Stopped")
     if code == "saved":
         n = len(task["saved"])
-        return q.t(f"已保存 {n} 个文件到「{folder}」", f"Saved {n} file{'' if n == 1 else 's'} to {folder}")
+        return q.t(f"已保存 {n} 个文件到{folder}", f"Saved {n} file{'' if n == 1 else 's'} to {folder}")
     if code == "skipped":
         return q.t("这张专辑的曲目都是 VIP，按设置全部跳过了，没有下载文件",
                    "Every track of this album is VIP, so per the settings they were all skipped - nothing was downloaded")
     if code == "album":
-        where = f"{folder}/{result['sub']}"
+        where = _folder(result["sub"])
         if not result.get("failed"):
-            return (q.t(f"专辑已保存到「{where}」", f"Album saved to {where}")
+            return (q.t(f"专辑已保存到{where}", f"Album saved to {where}")
                     + (q.t(f"（跳过 {result['skipped']} 首 VIP）", f" ({result['skipped']} VIP skipped)")
                        if result["skipped"] else ""))
         text = q.t(f"成功 {result['done']} 首，失败 {result['failed']} 首", f"{result['done']} ok, {result['failed']} failed")
         if result["done"]:
-            text += q.t(f"，已保存的在「{where}」", f" - the rest are in {where}")
+            text += q.t(f"，已保存的在{where}", f" - the rest are in {where}")
         if result["vip"] and not result["denied"]:
             text += q.t("；VIP 曲目需要在「设置」里粘贴 VIP 账号的 Cookie",
                         " - VIP tracks need the Cookie of a VIP account (Settings)")
@@ -458,7 +518,7 @@ def _message(task):
         return q.t("没有下载到任何文件", "Nothing was downloaded")
     if code == "save":
         why = result["name"] + q.t("：", ": ") + _save_reason(result["cause"])
-        return q.t(f"保存到「下载」目录失败：{why}", f"Couldn't save to the Downloads folder: {why}")
+        return q.t(f"保存到{_save_target()}失败：{why}", f"Couldn't save to {_save_target()}: {why}")
     return q.t(f"出错了：{detail}", f"Something went wrong: {detail}")
 
 

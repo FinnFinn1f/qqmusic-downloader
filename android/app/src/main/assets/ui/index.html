@@ -88,6 +88,9 @@
                       font: 12px/1.4 monospace; resize: vertical; }
   .setting .small { color: var(--sub); font-size: 12px; }
   .about { margin-top: 16px; color: var(--sub); font-size: 12px; text-align: center; }
+  /* iOS 的网页引擎有个老行为：字号不到 16px 的输入框一获得焦点，就把整个页面放大（之后也不缩回去：右边被裁掉，
+     底栏沉到 home 指示条下面）。iOS 版里把能输入的控件字号定在 16px，它就不放大了；安卓的网页引擎没有这个行为，照旧 */
+  .ios input, .ios select, .ios textarea { font-size: 16px; }
 
   .actionbar { display: flex; align-items: center; gap: 12px; padding: 8px 12px; background: var(--card); border-top: 1px solid var(--line); }
   .actionbar span { flex: 1; color: var(--sub); font-size: 13px; }
@@ -225,12 +228,16 @@
       'state.queued': '等待中', 'state.running': '下载中', 'state.done': '完成',
       'state.partial': '部分失败', 'state.failed': '失败', 'state.stopped': '已停止',
       'tasks.empty': '还没有下载任务', 'list.empty': '这里什么都没有', 'join': '、',
-      'login.yes': '已登录', 'login.no': '未登录', 'login.error': '后台出错',
+      'login.yes': '已登录', 'login.no': '未登录', 'login.error': '后台出错', 'login.starting': '正在启动…',
       'toast.queuedSong': '已加入下载队列：{n} 首', 'toast.queuedSong1': '已加入下载队列：1 首',
       'toast.queuedAlbum': '已加入下载队列：{n} 张专辑', 'toast.queuedAlbum1': '已加入下载队列：1 张专辑',
       'toast.none': '没有可下载的条目', 'toast.stop': '当前这一项下完就停',
       'cookie.first': '先粘贴 Cookie', 'cookie.saved': 'Cookie 已保存', 'cookie.cleared': '已清除 Cookie',
       'about': '安卓版 v{v} · 文件保存在「{dir}」',
+      // iOS 专用：带 ios. 前缀的文字只在 iOS 版里用（保存位置和安卓不一样），见下面的 L
+      'ios.hint.start': '输入关键词开始搜索。文件保存在「文件」App 的 qqmusic 文件夹里',
+      'ios.dl.hint': '文件保存在「文件」App 里（我的 iPhone ›「QQ音乐下载」› qqmusic），专辑会各建一个文件夹。',
+      'ios.about': 'iOS 版 v{v} · 文件保存在「文件」App 的 qqmusic 文件夹',
       'e.noBridge': '页面不在应用里打开，没法调用后台', 'e.badReply': '后台返回了看不懂的内容',
       'e.failed': '操作失败', 'e.slow': '后台太慢，没有回应',
       'e.search': '搜索失败：{msg}', 'e.tracks': '取专辑曲目失败：{msg}', 'e.enqueue': '加入下载队列失败：{msg}',
@@ -264,12 +271,15 @@
       'state.queued': 'Queued', 'state.running': 'Downloading', 'state.done': 'Done',
       'state.partial': 'Partly failed', 'state.failed': 'Failed', 'state.stopped': 'Stopped',
       'tasks.empty': 'No downloads yet', 'list.empty': 'Nothing here', 'join': ', ',
-      'login.yes': 'Logged in', 'login.no': 'Not logged in', 'login.error': 'Backend error',
+      'login.yes': 'Logged in', 'login.no': 'Not logged in', 'login.error': 'Backend error', 'login.starting': 'Starting…',
       'toast.queuedSong': 'Added to downloads: {n} songs', 'toast.queuedSong1': 'Added to downloads: 1 song',
       'toast.queuedAlbum': 'Added to downloads: {n} albums', 'toast.queuedAlbum1': 'Added to downloads: 1 album',
       'toast.none': 'Nothing to download', 'toast.stop': 'Stopping after the current item',
       'cookie.first': 'Paste the Cookie first', 'cookie.saved': 'Cookie saved', 'cookie.cleared': 'Cookie cleared',
       'about': 'Android v{v} · Files are saved to {dir}',
+      'ios.hint.start': 'Type a keyword to search. Files are saved to qqmusic in the Files app',
+      'ios.dl.hint': 'Files are saved in the Files app (On My iPhone › QQ Music Downloader › qqmusic). Each album gets its own folder.',
+      'ios.about': 'iOS v{v} · Files are saved to qqmusic in the Files app',
       'e.noBridge': "This page isn't running inside the app, so it can't reach the backend",
       'e.badReply': 'The backend sent something unreadable',
       'e.failed': 'Failed', 'e.slow': 'The backend took too long to respond',
@@ -278,7 +288,11 @@
     },
   };
   let lang = document.documentElement.lang === 'en' ? 'en' : 'zh';     // 开头先跟着系统语言，hello 回来后按设置改
-  const L = (key, args) => String(T[lang][key] ?? T.zh[key] ?? key)
+  // 应用会把平台名放在 window.NativePlatform 里（iOS 版是 'ios'）；单独打开页面时按安卓算。
+  // 带 ios. 前缀的文字只在 iOS 上用（保存位置和安卓不一样），没有这种写法的就用通用的
+  const PLATFORM = window.NativePlatform === 'ios' ? 'ios' : 'android';
+  document.documentElement.classList.toggle('ios', PLATFORM === 'ios');     // 样式里靠它给 iOS 版单独处理（见上面的 .ios）
+  const L = (key, args) => String(T[lang][`${PLATFORM}.${key}`] ?? T[lang][key] ?? T.zh[key] ?? key)
     .replace(/\{(\w+)\}/g, (m, name) => (args && args[name] != null ? args[name] : m));
   const fmt = {
     time: (s) => `${String(Math.floor((s || 0) / 60)).padStart(2, '0')}:${String((s || 0) % 60).padStart(2, '0')}`,
@@ -291,11 +305,16 @@
     if (!bridge) throw new Error(L('e.noBridge'));
     const res = JSON.parse(bridge.call(method, JSON.stringify(args || {})));
     if (!res || typeof res.ok !== 'boolean') throw new Error(L('e.badReply'));
-    if (!res.ok) throw new Error(res.error || L('e.failed'));
+    if (!res.ok) {
+      const err = new Error(res.error || L('e.failed'));
+      err.retry = res.retry === true;     // iOS 版的后台（Python）可能还在启动：壳子让页面过一会儿再来
+      throw err;
+    }
     return res;
   }
 
   const state = {
+    booting: true,                       // 后台还没回话（iOS 版刚打开时有这一小会儿）
     settings: null, version: '', searchId: null, kind: 'song',
     page: 0, finished: false, items: [],          // 搜索结果
     album: null, trackItems: [],                  // 当前打开的专辑和它的曲目
@@ -339,7 +358,7 @@
       for (const w of state.jobs.values()) w.reject(e);
       state.jobs.clear();
       stopPolling();
-      toast(e.message, true);
+      if (!e.retry) toast(e.message, true);     // 后台还在启动的话不提示：boot 完之后页面会重新问
       return;
     }
     for (const [job, r] of Object.entries(res.jobs)) {
@@ -425,11 +444,13 @@
       if (r.search_id !== state.searchId) return;         // 期间又搜了别的，这个结果不要了
       applyPage(data, $('results'), kind, page === 1);
     } catch (e) {
-      if (page === 1) { state.items = []; state.picked.clear(); showList($('results'), [], kind, true); }
-      setHint(L('e.search', { msg: e.message }), true);
-      $('more').disabled = state.finished;
+      if (!e.retry) {                        // 后台还在启动时不算出错：boot 完之后提示文字会换回来
+        if (page === 1) { state.items = []; state.picked.clear(); showList($('results'), [], kind, true); }
+        setHint(L('e.search', { msg: e.message }), true);
+        $('more').disabled = state.finished;
+      }
     }
-    $('go').disabled = false;
+    $('go').disabled = state.booting;
     updateBar();
   }
   async function refreshNote() {                    // 换了语言，列表下面那行说明也要换：后台留着缓存，重新问一次很快
@@ -482,7 +503,7 @@
       toast(n ? L(kind === 'album' ? (n === 1 ? 'toast.queuedAlbum1' : 'toast.queuedAlbum') : (n === 1 ? 'toast.queuedSong1' : 'toast.queuedSong'), { n }) : L('toast.none'));
       if (kind === 'song') { currentPicked().clear(); renderPicked(); }
       startPolling();
-    } catch (e) { toast(L('e.enqueue', { msg: e.message }), true); }
+    } catch (e) { if (!e.retry) toast(L('e.enqueue', { msg: e.message }), true); }
   }
   function renderPicked() {
     const picked = currentPicked();
@@ -573,12 +594,13 @@
   }
   function saveSetting(change) {
     try { applySettings(call('settings_set', change)); }
-    catch (e) { toast(L('e.save', { msg: e.message }), true); }
+    catch (e) { if (!e.retry) toast(L('e.save', { msg: e.message }), true); }   // 后台还在启动时不算出错：boot 完会按真正的设置重画
   }
 
   // ---- 事件 ----
   $('search-form').onsubmit = (e) => {
     e.preventDefault();
+    $('kw').blur();                               // 提交后把键盘收起来，好看到结果
     const text = $('kw').value.trim();
     if (text) search(text, 1);
   };
@@ -629,16 +651,31 @@
 
   // ---- 启动 ----
   applyLang(lang);                                  // 先按系统语言把文字换好，后台起来后 applySettings 会再按设置改一次
-  try {
-    const hello = call('hello', {});
-    state.version = hello.version;
-    applySettings(hello.settings);
-  } catch (e) {
-    setHint(L('e.boot', { msg: e.message }), true);
-    $('login').textContent = L('login.error');
-    $('go').disabled = true;
-  }
-  updateBar();
+  let waited = 0;
+  const boot = () => {
+    let up = true;
+    try {
+      const hello = call('hello', {});
+      state.version = hello.version;
+      applySettings(hello.settings);
+    } catch (e) {
+      // iOS 版的后台在另一个线程里启动，页面比它先出来：壳子回「还在启动」，过一会儿再问（最多等两分半钟）
+      if (e.retry && waited++ < 500) {
+        $('login').textContent = L('login.starting');
+        setTimeout(boot, 300);
+        return;
+      }
+      setHint(L('e.boot', { msg: e.message }), true);
+      $('login').textContent = L('login.error');
+      up = false;
+    }
+    state.booting = false;
+    $('go').disabled = !up;
+    if (state.view === 'downloads') startPolling();
+    updateBar();
+  };
+  $('go').disabled = true;
+  boot();
 })();
 </script>
 </body>

@@ -1,0 +1,9 @@
+# 这些文件必须在任何系统上都保持 LF 换行（脚本和要打进应用包的文件）
+*.sh text eol=lf
+*.swift text eol=lf
+*.h text eol=lf
+*.m text eol=lf
+*.js text eol=lf
+*.yml text eol=lf
+*.strings text eol=lf
+*.json text eol=lf

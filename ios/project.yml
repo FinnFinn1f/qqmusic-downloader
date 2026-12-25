@@ -1,0 +1,100 @@
+# XcodeGen 的工程描述。生成的 .xcodeproj 不进仓库：先运行 Scripts/prepare.sh（下载 Python 运行时、拷源文件、画图标），
+# 再在这个目录里运行 `xcodegen generate`。README 里有完整步骤。
+name: QQMusicDownloader
+options:
+  bundleIdPrefix: com.finnfinn
+  deploymentTarget:
+    iOS: "15.0"
+  createIntermediateGroups: true
+  xcodeVersion: "16.0"
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    # Python 的标准库要靠一个脚本在编译时装进应用包，它写的位置不在 Xcode 的沙盒里
+    ENABLE_USER_SCRIPT_SANDBOXING: "NO"
+    ENABLE_TESTABILITY: "YES"
+    CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER: "NO"
+    CODE_SIGN_STYLE: Automatic
+
+targets:
+  QQMusicDownloader:
+    type: application
+    platform: iOS
+    deploymentTarget: "15.0"
+    sources:
+      - path: QQMusicDownloader
+      # 下面两个是 prepare.sh 生成的文件夹引用，整个拷进应用包：app/ 是 Python 代码和 CA 证书，web/ 是页面
+      - path: .build/app
+        type: folder
+        buildPhase: resources
+      - path: .build/web
+        type: folder
+        buildPhase: resources
+    info:
+      path: QQMusicDownloader/Info.plist
+      properties:
+        CFBundleDisplayName: QQ Music Downloader
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSRequiresIPhoneOS: true
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        # 打开这两项，应用的「文稿」目录才会出现在「文件」App 里（我的 iPhone › QQ Music Downloader › qqmusic）
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        ITSAppUsesNonExemptEncryption: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.finnfinn.qqmusic
+        TARGETED_DEVICE_FAMILY: "1"
+        # Python 的 C 接口头文件（Xcode 会把 xcframework 里对应平台的那个 Python.framework 放到构建产物目录里）
+        HEADER_SEARCH_PATHS: "$(BUILT_PRODUCTS_DIR)/Python.framework/Headers"
+        SWIFT_OBJC_BRIDGING_HEADER: QQMusicDownloader/QQMusicDownloader-Bridging-Header.h
+    dependencies:
+      - framework: .build/Python.xcframework
+        embed: true
+    postCompileScripts:
+      # 把标准库装进应用包，并把里面的二进制模块逐个改成 iOS 要求的框架（官方脚本）。放在嵌入框架和签名之前
+      - name: Process Python libraries
+        basedOnDependencyAnalysis: false
+        shell: /bin/sh
+        script: |
+          set -e
+          source "$PROJECT_DIR/.build/Python.xcframework/build/utils.sh"
+          install_python ".build/Python.xcframework"
+          # 标准库里这个应用用不到的部分去掉：test 是 Python 自己的测试数据（30 多 MB），其余三个是桌面环境才有的
+          for part in test idlelib tkinter ensurepip; do
+            rm -rf "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"/python/lib/python3.*/"$part"
+          done
+
+  QQMusicDownloaderUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "15.0"
+    sources:
+      - path: QQMusicDownloaderUITests
+    dependencies:
+      - target: QQMusicDownloader
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.finnfinn.qqmusic.uitests
+        GENERATE_INFOPLIST_FILE: "YES"
+
+schemes:
+  QQMusicDownloader:
+    build:
+      targets:
+        QQMusicDownloader: all
+        QQMusicDownloaderUITests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - QQMusicDownloaderUITests

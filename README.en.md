@@ -2,7 +2,7 @@
 
 [简体中文](README.md) | **English**
 
-A small Python tool that searches QQ Music for songs or albums and downloads them by number, with optional lyrics saving and cover-art embedding. It comes as a desktop GUI (`qqmusic_gui.pyw`), a command-line tool (`qqmusic.py`), and an Android app you can install on your phone.
+A small Python tool that searches QQ Music for songs or albums and downloads them by number, with optional lyrics saving and cover-art embedding. It comes as a desktop GUI (`qqmusic_gui.pyw`), a command-line tool (`qqmusic.py`), an Android app, and an iOS app.
 
 - **Zero dependencies**: Python standard library only, nothing to `pip install`
 - **Single songs or whole albums**
@@ -10,7 +10,8 @@ A small Python tool that searches QQ Music for songs or albums and downloads the
 - Quality selection, paging, skipping files you already have, and resuming interrupted downloads from where they stopped
 - **Desktop GUI**: double-click `qqmusic_gui.pyw` to open a window, no command line needed
 - **Android app**: one `.apk` to install on your phone; files land in the phone's `Download/qqmusic` folder — see [Android app](#android-app)
-- **Chinese / English UI**: follows your system language by default (Chinese on a Chinese system, English elsewhere), and you can switch any time in the desktop GUI or the Android app
+- **iOS app**: the same interface and logic as the Android app. There is a download in Releases, but you sign it with your own Apple ID before installing — see [iOS app](#ios-app)
+- **Chinese / English UI**: follows your system language by default (Chinese on a Chinese system, English elsewhere), and you can switch any time in the desktop GUI, the Android app and the iOS app
 
 > For personal study and sampling only — please support the artists. VIP songs require the login Cookie of your own account, and whether they can be downloaded depends on that account's privileges.
 
@@ -71,6 +72,58 @@ cd android
 ```
 
 You need JDK 17 and the Android SDK (set the `ANDROID_HOME` environment variable, or put `sdk.dir` in `android/local.properties`). Without a signing configuration the build falls back to the debug key, which is fine for your own device but not for distribution; to sign properly, fill in `storeFile` / `storePassword` / `keyAlias` / `keyPassword` in `android/keystore.properties` (never commit that file or the key itself). `qqmusic.py` is copied in from the repository root by the build; nothing else from the repository ends up in the APK.
+
+## iOS app
+
+The same interface and features as the Android app: the same mobile page, the same Python backend, and the very same `qqmusic.py` for searching, downloading and tagging. Requires **iOS 15 or newer**.
+
+> This build has **only been tested in the iOS Simulator, never on a real iPhone**. The simulator tests also run on GitHub's servers, which are in the US where QQ Music's API refuses the connection, so they are run against a local stand-in for QQ Music's API (the whole search → download → save flow is exercised; the songs just come from the stand-in). The real search and download code is the same file the desktop and Android versions use. If something goes wrong on a real device, please open an issue.
+
+### Installing
+
+iOS doesn't let you install a file the way Android does: apps must be signed with an Apple account, and there is no developer certificate here. So `qqmusic-downloader-ios-v<version>.ipa` in [Releases](https://github.com/FinnFinn1f/qqmusic-downloader/releases) **is only ad-hoc signed and can't be installed as is**. Re-sign it with your own Apple ID using any of these tools first:
+
+| Tool | Roughly how | Computer needed? |
+| --- | --- | --- |
+| [i4 Tools (爱思助手)](https://www.i4.cn/) | Use its "IPA signing" feature with your Apple ID to sign the `.ipa`, then install the signed copy on the phone | Yes (Windows / Mac) |
+| [Sideloadly](https://sideloadly.io/) | Connect the phone, drop the `.ipa` in, enter your Apple ID, click Start | Yes (Windows / Mac) |
+| [AltStore](https://altstore.io/) | Install AltStore on the phone first, then open the `.ipa` with it | To install; after that it re-signs apps by itself while the phone and computer share a Wi-Fi network |
+
+- Apps signed with an ordinary (free) Apple ID **expire after 7 days**. Just sign again when that happens — the app and its data stay where they are. With a paid developer account (US$99 a year) one signing lasts a year
+- One free account can have at most 3 apps signed this way installed at a time
+- After the first signed install, trust the developer under Settings › General › VPN & Device Management before the app will open
+- For each tool's exact steps, and what it needs in the way of iTunes, refer to the tool's own instructions
+
+### Using it
+
+Same as the Android app, with two differences:
+
+- Files are saved to **Files › On My iPhone › QQ Music Downloader › qqmusic** (the app is called "QQ音乐下载" on Chinese-language phones), with one subfolder per album, and you can play them straight from the Files app
+- Once the app goes to the background or the screen locks, iOS only gives it about half a minute to finish the item in hand, then suspends it and the download stops; it carries on when you come back. If iOS kills the app altogether, re-add whatever didn't finish (completed files are still there)
+
+### Building it yourself
+
+You need a Mac with Xcode 16 or newer (it comes with the iOS Simulator). Neither the Python runtime nor the app icon is stored in this repo; `ios/Scripts/prepare.sh` gets them ready before the build:
+
+```bash
+sh ios/Scripts/prepare.sh                      # download the Python runtime and XcodeGen, copy the sources and the page, fetch the CA bundle, draw the icon
+cd ios
+.build/tools/xcodegen/bin/xcodegen generate    # turn project.yml into QQMusicDownloader.xcodeproj
+open QQMusicDownloader.xcodeproj               # pick your development team, then run it on a phone or the simulator
+```
+
+To drive it once in the simulator yourself (the same thing GitHub Actions runs): start the API stand-in with `python3 ios/Scripts/mock_api.py`, then run the tests with its address:
+
+```bash
+TEST_RUNNER_MOCK_API=http://127.0.0.1:8765 xcodebuild test -project ios/QQMusicDownloader.xcodeproj \
+  -scheme QQMusicDownloader -destination 'platform=iOS Simulator,name=iPhone 16'
+```
+
+Or just run `sh ios/Scripts/test.sh`, which does all of that plus booting the simulator, collecting screenshots and logs, and checking the downloaded files. When the real QQ Music can be reached (say, from a network in mainland China), the tests download one real song as well.
+
+The package in Releases is built with `sh ios/Scripts/build-ipa.sh` (run it after generating the project as above; the result lands in `ios/dist/` and is likewise only ad-hoc signed).
+
+The project is generated from `ios/project.yml` by [XcodeGen](https://github.com/yonaskolb/XcodeGen), so the `.xcodeproj` isn't in the repo. Python is the iOS build of CPython that [BeeWare packages](https://github.com/beeware/Python-Apple-support), the same major version as the command-line tool; the OpenSSL it comes with can't see the system's certificates on iOS, so the app ships a copy of the Mozilla CA bundle (from [certifi](https://github.com/certifi/python-certifi), MPL 2.0).
 
 ## Quick start
 
