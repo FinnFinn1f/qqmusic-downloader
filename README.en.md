@@ -2,7 +2,7 @@
 
 [简体中文](README.md) | **English**
 
-A small Python tool that searches QQ Music for songs or albums and downloads them by number, with optional lyrics saving and cover-art embedding. It comes as a desktop GUI (`qqmusic_gui.pyw`), a command-line tool (`qqmusic.py`), an Android app, and an iOS app.
+A small Python tool that searches QQ Music for songs or albums and downloads them by number, with optional lyrics saving and cover-art embedding. It comes as a desktop GUI (`qqmusic_gui.pyw`), a command-line tool (`qqmusic.py`), an Android app, an iOS app, and a web version that needs no installation (it also works as a userscript).
 
 - **Zero dependencies**: Python standard library only, nothing to `pip install`
 - **Single songs or whole albums**
@@ -11,7 +11,8 @@ A small Python tool that searches QQ Music for songs or albums and downloads the
 - **Desktop GUI**: double-click `qqmusic_gui.pyw` to open a window, no command line needed
 - **Android app**: one `.apk` to install on your phone; files land in the phone's `Download/qqmusic` folder — see [Android app](#android-app)
 - **iOS app**: the same interface and logic as the Android app. There is a download in Releases, but you sign it with your own Apple ID before installing — see [iOS app](#ios-app)
-- **Chinese / English UI**: follows your system language by default (Chinese on a Chinese system, English elsewhere), and you can switch any time in the desktop GUI, the Android app and the iOS app
+- **Web version / userscript**: just open a web page, on a phone or a computer — nothing to install, no signing; installed as a userscript it can also use the account logged in to your browser — see [Web version and userscript](#web-version-and-userscript)
+- **Chinese / English UI**: follows your system language by default (Chinese on a Chinese system, English elsewhere), and you can switch any time in the desktop GUI, the Android app, the iOS app and the web version
 
 > For personal study and sampling only — please support the artists. VIP songs require the login Cookie of your own account, and whether they can be downloaded depends on that account's privileges.
 
@@ -124,6 +125,44 @@ Or just run `sh ios/Scripts/test.sh`, which does all of that plus booting the si
 The package in Releases is built with `sh ios/Scripts/build-ipa.sh` (run it after generating the project as above; the result lands in `ios/dist/` and is likewise only ad-hoc signed).
 
 The project is generated from `ios/project.yml` by [XcodeGen](https://github.com/yonaskolb/XcodeGen), so the `.xcodeproj` isn't in the repo. Python is the iOS build of CPython that [BeeWare packages](https://github.com/beeware/Python-Apple-support), the same major version as the command-line tool; the OpenSSL it comes with can't see the system's certificates on iOS, so the app ships a copy of the Mozilla CA bundle (from [certifi](https://github.com/certifi/python-certifi), MPL 2.0).
+
+## Web version and userscript
+
+If you'd rather not install Python or sign the iOS app, there is also a web version: open one page in a browser — on a phone (iPhone included) or a computer — and it just works, with nothing to install, no signing, and nothing that expires. The interface is the Android app's, and the search, download and tagging logic is a JavaScript port of `qqmusic.py`, so the files it saves are **byte-for-byte identical** to the desktop version's.
+
+Both are the same file, `web/qqmusic-downloader.user.js`:
+
+| | Web version | Userscript |
+| --- | --- | --- |
+| How | Just open <https://finnfinn1f.github.io/qqmusic-downloader/> | Install it in your browser's userscript manager; on [y.qq.com](https://y.qq.com/) a "↓" button appears in the bottom-right corner of the page |
+| Search | Uses the endpoints that don't check the caller (a lyric search) and re-ranks the results, so they differ slightly from the desktop version | QQ Music's own search endpoint, same results as the desktop version |
+| VIP songs | Not available (the web version can't log in) | Depends on whether the y.qq.com account logged in to this browser has the privilege |
+| Cover art embedded in files | Not available (the cover images aren't readable from other sites) | Yes |
+| Lyrics, quality, albums packed into a zip, skipping VIP, Chinese / English | All there | All there |
+
+### Using the web version
+
+Just open <https://finnfinn1f.github.io/qqmusic-downloader/>. On a phone, use the browser's "Add to Home Screen" and open it like an app from then on. The web version can't log in, so it's best to turn on "Skip VIP songs" in Settings.
+
+### Installing the userscript
+
+Using Safari on an iPhone as the example (free, no signing, doesn't expire):
+
+1. Install the free [Userscripts](https://apps.apple.com/app/id1463298887) app from the App Store (needs iOS 15.1 or later) and open it once; it sets up a folder for scripts by itself
+2. Go to Settings › Safari › Extensions, turn Userscripts on and allow it on y.qq.com
+3. Open <https://finnfinn1f.github.io/qqmusic-downloader/qqmusic-downloader.user.js> in Safari, tap the "aA" button at the left of the address bar (the puzzle-piece icon on iPad), choose Userscripts, and an installation prompt appears — tap it to install
+4. Open [y.qq.com](https://y.qq.com/) and tap the "↓" button in the bottom-right corner of the page (it starts collapsed to just that button; tap "Hide" to fold it back)
+
+On a computer it's the same with a manager such as Tampermonkey or Violentmonkey: install the manager, open the URL from step 3 and click "Install". When the script is updated, open that URL again and install it once more.
+
+### Differences from the desktop version
+
+- Finished files are handed to the browser's downloads: tap "Save" on a task and the browser stores one file (on an iPhone it goes to the Downloads folder, visible in the Files app). A phone only stores one file per tap, so each tap of "Save" stores one, and the button reads "Save 1 of 2" and so on
+- A whole album is packed into one zip by default (you can turn this off in Settings); the files inside are the same as what the desktop version saves one by one
+- The userscript uses the y.qq.com login already in your browser, so there's no Cookie to paste. The interface has a "Logged in / Not logged in" indicator; it only sees cookies that page scripts can read, so "Not logged in" doesn't necessarily mean you aren't — go by whether the download succeeds
+- Searching, getting file URLs, downloading and tagging all happen in the browser; files never pass through any other server, and settings are stored only in this browser
+
+> Both forms were tested in a desktop browser on a PC: the web version end to end against the real endpoints, and the userscript on the real y.qq.com page while not logged in. **Downloading VIP songs with a logged-in account, and behaviour on a real iPhone, have not been tested** — if something goes wrong, please open an issue. The web page and the script URL are hosted on GitHub Pages, which isn't always reachable directly from mainland China.
 
 ## Quick start
 
