@@ -130,7 +130,7 @@ The project is generated from `ios/project.yml` by [XcodeGen](https://github.com
 
 If you'd rather not install Python or sign the iOS app, there is also a web version: open one page in a browser — on a phone (iPhone included) or a computer — and it just works, with nothing to install, no signing, and nothing that expires. The interface is the Android app's, and the search, download and tagging logic is a JavaScript port of `qqmusic.py`, so the files it saves are **byte-for-byte identical** to the desktop version's.
 
-Both are the same file, `web/qqmusic-downloader.user.js`:
+Both are the same file, `docs/qqmusic-downloader.user.js` (the `docs/` folder is what GitHub Pages publishes):
 
 | | Web version | Userscript |
 | --- | --- | --- |

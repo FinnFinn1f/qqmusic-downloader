@@ -130,7 +130,7 @@ Releases 里的安装包是用 `sh ios/Scripts/build-ipa.sh` 编出来的（在�
 
 不想装 Python、也不想像 iOS 版那样签名，还可以用网页版：浏览器打开一个网页就能用，手机（包括 iPhone）和电脑都行，不用安装、不用签名、也不会过期。界面和安卓版是同一个，搜索、下载、写标签的逻辑照着 `qqmusic.py` 用 JavaScript 重写了一遍，存出来的文件和电脑版**逐字节一样**。
 
-两种用法其实是同一个文件 `web/qqmusic-downloader.user.js`：
+两种用法其实是同一个文件 `docs/qqmusic-downloader.user.js`（`docs/` 目录发布在 GitHub Pages 上）：
 
 | | 网页版 | 用户脚本 |
 | --- | --- | --- |
