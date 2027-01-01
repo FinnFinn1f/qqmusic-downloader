@@ -4,6 +4,8 @@
 
 A small Python tool that searches QQ Music for songs or albums and downloads them by number, with optional lyrics saving and cover-art embedding. It comes as a desktop GUI (`qqmusic_gui.pyw`), a command-line tool (`qqmusic.py`), an Android app, an iOS app, and a web version that needs no installation (it also works as a userscript).
 
+> **Combined edition (new)**: the repo also includes a desktop tool that searches QQ Music and NetEase Cloud Music with one search box, labels every result with its platform, and keeps a separate login Cookie for each platform. The original single-platform tools, mobile apps and web version are unchanged. See [MUSICDOWNLOADER.md](MUSICDOWNLOADER.md) (Chinese).
+
 - **Zero dependencies**: Python standard library only, nothing to `pip install`
 - **Single songs or whole albums**
 - **Lyrics and cover art** on demand; covers are written straight into the audio file
