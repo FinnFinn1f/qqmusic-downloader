@@ -61,3 +61,9 @@ ios/QQMusicDownloader.xcodeproj/
 ios/QQMusicDownloader/Info.plist
 ios/QQMusicDownloader/Assets.xcassets/AppIcon.appiconset/*.png
 *.ipa
+
+# 合并版（musicdownloader）：两个平台各自的 Cookie 和本地设置
+qq_cookie.txt
+netease_cookie.txt
+*_cookie.txt
+music_gui.json
