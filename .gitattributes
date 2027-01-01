@@ -1,0 +1,2 @@
+# Windows 的批处理固定用 CRLF 换行，不跟着各平台的 autocrlf 设置走（和 android/.gitattributes 里的规则一致）
+*.bat text eol=crlf

@@ -2,8 +2,6 @@
 
 **一个搜索框，同时搜索 QQ音乐 和 网易云音乐。** 每条结果都标明来自哪个平台；两个平台都有的歌都会显示出来，由你自己选序号下载哪个平台。两个平台可以分别登录自己的 Cookie，用来下载该账号有权限的高音质 / VIP 歌曲。
 
-![主界面](musicdownloader_docs/main-window.png)
-
 > 仅供个人学习试听使用，请支持正版。VIP 歌曲能否下载、能拿到哪一档音质，取决于对应平台账号本身的权限。
 
 ## 合并说明
@@ -43,8 +41,6 @@ python musicdownloader_gui.pyw --lang en                # 指定界面语言
 2. 结果表里会同时出现两个平台的歌曲，「平台」列写着 `QQ音乐` 或 `网易云音乐`。
 3. 双击某一行直接下载；也可以选中多行（`Ctrl` / `Shift`，`Ctrl+A` 全选）后点「下载选中」，或点「下载本页全部」。
 4. 右下角「Cookie 设置…」用来分别登录两个平台；「打开保存目录」直达下载文件夹。
-
-![开启跳过下不了的歌](musicdownloader_docs/main-window-skip-vip.png)
 
 ### 命令行
 
@@ -213,7 +209,6 @@ python -m unittest discover -s tests
 | `netease.py` | 网易云音乐 平台后端（原版核心） |
 | `启动.bat` | Windows 一键启动图形界面 |
 | `tests/test_musicdownloader.py` | 自动化测试 |
-| `musicdownloader_docs/` | 合并版界面截图 |
 
 ## 免责声明
 

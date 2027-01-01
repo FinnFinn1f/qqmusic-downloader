@@ -1,16 +1,17 @@
-# QQ Music Downloader
+# QQ Music Downloader (combined desktop edition also supports NetEase Cloud Music)
 
 [简体中文](README.md) | **English**
 
 A small Python tool that searches QQ Music for songs or albums and downloads them by number, with optional lyrics saving and cover-art embedding. It comes as a desktop GUI (`qqmusic_gui.pyw`), a command-line tool (`qqmusic.py`), an Android app, an iOS app, and a web version that needs no installation (it also works as a userscript).
 
-> **Combined edition (new)**: the repo also includes a desktop tool that searches QQ Music and NetEase Cloud Music with one search box, labels every result with its platform, and keeps a separate login Cookie for each platform. The original single-platform tools, mobile apps and web version are unchanged. See [MUSICDOWNLOADER.md](MUSICDOWNLOADER.md) (Chinese).
+The repo also contains a **combined desktop edition** (`musicdownloader_gui.pyw` / `musicdownloader.py`): one search box searches QQ Music and NetEase Cloud Music together, every result is labeled with its platform, and each platform keeps its own login Cookie. It reuses the same `qqmusic.py` and is desktop-only; this page covers the QQ-Music-only tools (including the Android / iOS / web versions) — see [Combined desktop edition](#combined-desktop-edition-qq-music-and-netease-cloud-music) below and [MUSICDOWNLOADER.md](MUSICDOWNLOADER.md) (Chinese) for the combined edition.
 
 - **Zero dependencies**: Python standard library only, nothing to `pip install`
 - **Single songs or whole albums**
 - **Lyrics and cover art** on demand; covers are written straight into the audio file
 - Quality selection, paging, skipping files you already have, and resuming interrupted downloads from where they stopped
 - **Desktop GUI**: double-click `qqmusic_gui.pyw` to open a window, no command line needed
+- **Combined desktop edition**: `musicdownloader_gui.pyw` / `musicdownloader.py`, one search box for QQ Music and NetEase Cloud Music with every result labeled by platform — see [Combined desktop edition](#combined-desktop-edition-qq-music-and-netease-cloud-music)
 - **Android app**: one `.apk` to install on your phone; files land in the phone's `Download/qqmusic` folder — see [Android app](#android-app)
 - **iOS app**: the same interface and logic as the Android app. There is a download in Releases, but you sign it with your own Apple ID before installing — see [iOS app](#ios-app)
 - **Web version / userscript**: just open a web page, on a phone or a computer — nothing to install, no signing; installed as a userscript it can also use the account logged in to your browser — see [Web version and userscript](#web-version-and-userscript)
@@ -37,6 +38,16 @@ Don't want to deal with the command line? Just double-click `qqmusic_gui.pyw` (o
 - The **Language** dropdown (System / 简体中文 / English) switches the interface language right away and remembers it in `qqmusic_gui.json` next to the script
 
 Keep `qqmusic_gui.pyw` in the same folder as `qqmusic.py`. You can pass command-line options at startup to pre-fill them, e.g. `python qqmusic_gui.pyw 晴天 -s -o D:\Music` runs that search with those options right away (`-n` / `-f` / `-p` only make sense on the command line and are ignored); `--lang zh` / `--lang en` picks the interface language.
+
+## Combined desktop edition (QQ Music and NetEase Cloud Music)
+
+The repo also has a desktop edition that puts both platforms together: one search box searches QQ Music and NetEase Cloud Music at the same time, the result table gets an extra **Platform** column, versions of the same song on both platforms sit next to each other, and you pick which one to download. Each platform uses its own login Cookie (`qq_cookie.txt` / `netease_cookie.txt`; the old shared `cookie.txt` is still read automatically).
+
+- Starting it: double-click `musicdownloader_gui.pyw` (on Windows `启动.bat` works too), or run `python musicdownloader.py`. Options are the same as `qqmusic.py`, plus `--platform qq` / `--platform netease` to search only one platform
+- The QQ Music half reuses the `qqmusic.py` above; the NetEase half lives in `netease.py`. Keep `musicdownloader.py`, the GUI file and both backends in the same folder
+- Desktop only — there is no matching Android / iOS / web version, and the QQ-Music-only tools above stay as they are
+
+Full usage, Cookie setup for both platforms and troubleshooting are in [MUSICDOWNLOADER.md](MUSICDOWNLOADER.md) (Chinese).
 
 ## Android app
 

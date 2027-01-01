@@ -1,16 +1,17 @@
-# QQ音乐搜索下载小工具
+# QQ音乐搜索下载小工具（桌面合并版另支持网易云音乐）
 
 **简体中文** | [English](README.en.md)
 
 一个 Python 小工具：搜索歌曲或专辑，选个序号就能下载，可选保存歌词、把封面写进音频文件。带图形界面（`qqmusic_gui.pyw`）和命令行（`qqmusic.py`）两种用法，另有一个能直接装到手机上的安卓版、一个 iOS 版，还有一个不用安装的网页版（也能装成用户脚本）。
 
-> **合并版（新增）**：同一个仓库里还有一个桌面工具，用一个搜索框同时搜索 QQ音乐 和 网易云音乐，结果标明平台，两个平台各用各的登录 Cookie；原来的单平台入口和安卓 / iOS / 网页版都不变。用法见 [MUSICDOWNLOADER.md](MUSICDOWNLOADER.md)。
+仓库里还有一个**桌面合并版**（`musicdownloader_gui.pyw` / `musicdownloader.py`）：一个搜索框同时搜索 QQ音乐 和 网易云音乐，结果标明平台，两个平台各用各的登录 Cookie。它直接复用同一份 `qqmusic.py`，只有电脑版；本页讲的是 QQ音乐 单平台的用法（含安卓 / iOS / 网页版），合并版见[桌面合并版](#桌面合并版qq音乐--网易云音乐)一节和 [MUSICDOWNLOADER.md](MUSICDOWNLOADER.md)。
 
 - **零依赖**：只用 Python 标准库，不用 `pip install` 任何东西
 - **单曲 / 整张专辑**都可以下
 - **歌词、封面**按需保存，封面直接写进音频文件里
 - 支持音质选择、翻页、断点跳过（已下载的自动跳过），下载中途断线会从断点接着下
 - **图形界面**：双击 `qqmusic_gui.pyw` 就能打开窗口，不想敲命令行用它
+- **桌面合并版**：`musicdownloader_gui.pyw` / `musicdownloader.py`，一个搜索框同时搜 QQ音乐 和 网易云音乐，结果标明平台，见[桌面合并版](#桌面合并版qq音乐--网易云音乐)
 - **安卓版**：一个 `.apk` 装到手机上就能用，文件存进手机的「下载/qqmusic」目录，见[安卓版](#安卓版)
 - **iOS 版**：和安卓版是同一个界面、同一套逻辑。Releases 里有安装包，装之前要用自己的 Apple ID 签一下，见[iOS 版](#ios-版)
 - **网页版 / 用户脚本**：手机、电脑的浏览器打开一个网页就能用，不用安装、不用签名；装成用户脚本还能用浏览器里登录的账号，见[网页版与用户脚本](#网页版与用户脚本)
@@ -37,6 +38,16 @@ Python 3.8 或更高版本（Windows / macOS / Linux 均可）。Windows 上双�
 - 「语言」下拉框切换界面语言（跟随系统 / 简体中文 / English），选了立刻生效，并记在同目录的 `qqmusic_gui.json` 里，下次打开还是这个语言
 
 `qqmusic_gui.pyw` 要和 `qqmusic.py` 放在同一个目录。启动时可以带命令行参数来预填，例如 `python qqmusic_gui.pyw 晴天 -s -o D:\Music` 会直接按这些选项搜出来（`-n` / `-f` / `-p` 只对命令行有意义，会被忽略）；`--lang zh` / `--lang en` 可以指定界面语言。
+
+## 桌面合并版：QQ音乐 + 网易云音乐
+
+仓库里还有一个把两个平台合在一起的桌面版：一个搜索框同时搜索 QQ音乐 和 网易云音乐，结果表里多一列「平台」，两个平台都有的歌排在一起，由你决定下哪一个；两个平台各用各的登录 Cookie（`qq_cookie.txt` / `netease_cookie.txt`，旧的 `cookie.txt` 仍然会自动读取）。
+
+- 启动：双击 `musicdownloader_gui.pyw`（Windows 上也可以双击 `启动.bat`），或命令行 `python musicdownloader.py`。用法和参数与 `qqmusic.py` 一致，另外可以用 `--platform qq` / `--platform netease` 指定只搜一个平台
+- QQ音乐 这一半直接复用上面的 `qqmusic.py`，网易云那一半在 `netease.py`；`musicdownloader.py`、界面文件和这两个后端要放在同一个目录
+- 只有电脑版，没有对应的安卓 / iOS / 网页版；上面的单平台入口也原样保留，只想用 QQ音乐 的话照旧
+
+完整的用法、两个平台的 Cookie 设置和常见问题见 [MUSICDOWNLOADER.md](MUSICDOWNLOADER.md)。
 
 ## 安卓版
 
